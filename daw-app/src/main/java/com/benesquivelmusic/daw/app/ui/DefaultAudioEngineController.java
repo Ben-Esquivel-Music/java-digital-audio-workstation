@@ -322,11 +322,12 @@ final class DefaultAudioEngineController implements AudioEngineController {
     /** Whether a take's capture was installed when the latest loss halted capture. */
     private volatile boolean captureActiveAtLoss;
     /**
-     * Read on the FX thread when the person chooses Reconnect: whether the
-     * loss rescued a take, so a reconnect that succeeds leaves the words to
-     * the record coordinator (amendment A13). Until the window installs the
-     * record state's answer it is whether a take's capture was installed at
-     * the loss.
+     * Read on the FX thread when the person chooses Reconnect, and on the
+     * device-event thread when the lost device returns, before its reopen:
+     * whether the loss rescued a take, so a reconnect or a return that
+     * succeeds leaves the words to the record coordinator (amendment A13).
+     * Until the window installs the record state's answer it is whether a
+     * take's capture was installed at the loss.
      */
     private volatile BooleanSupplier takeRescuedQuery = () -> captureActiveAtLoss;
 
@@ -626,8 +627,10 @@ final class DefaultAudioEngineController implements AudioEngineController {
      * this controller sends — a lost device, a failed reopen, a backend
      * fallback — rides {@code notifications}, and a silent default is what
      * Recording Reliability book §6.3 forbids (story 327). {@code MainController}
-     * passes a sink that shows the message in the notification bar; a test
-     * passes {@link NotificationManager#noop()} on purpose, or a recording one.
+     * passes the window's {@code NotificationBarSink}, which shows each notice
+     * on the notification bar at the level this controller gives it; a test
+     * passes a recording sink, or {@link NotificationManager#noop()} where
+     * the notices are not what it checks.
      *
      * @param audioEngine             the engine this controller configures
      * @param postReconfigureCallback run after every applied configuration;
@@ -819,10 +822,12 @@ final class DefaultAudioEngineController implements AudioEngineController {
     }
 
     /**
-     * Installs the FX-thread query that answers, when the person chooses
-     * Reconnect, whether the loss rescued a take (amendment A13).
+     * Installs the query that answers, when the person chooses Reconnect or
+     * the lost device returns, whether the loss rescued a take (amendment
+     * A13).
      *
-     * @param query read on the FX thread; must not block
+     * @param query read on the FX thread for a Reconnect and on the
+     *              device-event thread for a return; must not block
      */
     void setTakeRescuedQuery(BooleanSupplier query) {
         takeRescuedQuery = Objects.requireNonNull(query, "query must not be null");
@@ -1381,12 +1386,8 @@ final class DefaultAudioEngineController implements AudioEngineController {
                             "Audio output could not be restarted after reconfigure",
                             openFailure);
                     setEngineState(EngineState.STOPPED);
-                    try {
-                        notifications.notify("Audio output could not be started: "
-                                + openFailure.getMessage());
-                    } catch (RuntimeException e) {
-                        LOG.log(Level.WARNING, "NotificationManager rejected message", e);
-                    }
+                    notifyWithAudioSettingsQuietly(NotificationLevel.ERROR, "Audio output could not be started: "
+                            + openFailure.getMessage());
                 }
             } else {
                 audioEngine.start();
@@ -1400,12 +1401,8 @@ final class DefaultAudioEngineController implements AudioEngineController {
             // so callers still see the failure.
             setEngineState(EngineState.STOPPED);
             LOG.log(Level.SEVERE, "Audio configuration could not be applied", e);
-            try {
-                notifications.notify("Audio configuration could not be applied: "
-                        + e.getMessage());
-            } catch (RuntimeException notifyFailure) {
-                LOG.log(Level.WARNING, "NotificationManager rejected message", notifyFailure);
-            }
+            notifyWithAudioSettingsQuietly(NotificationLevel.ERROR, "Audio configuration could not be applied: "
+                    + e.getMessage());
             throw e;
         } finally {
             // In the finally block so the dialog re-enables on EVERY path,
@@ -1891,7 +1888,8 @@ final class DefaultAudioEngineController implements AudioEngineController {
         }
         LOG.warning("Active audio device removed: " + removed);
         declareDeviceLost(EngineStateChange.LossCause.REMOVED,
-                () -> notifyQuietly("Audio device disconnected — playback stopped"));
+                () -> notifyWithAudioSettingsQuietly(NotificationLevel.ERROR,
+                        "Audio device disconnected — playback stopped"));
     }
 
     /**
@@ -2080,12 +2078,13 @@ final class DefaultAudioEngineController implements AudioEngineController {
     }
 
     /**
-     * Shows {@code message} with the Reconnect action; the action reads on
-     * the FX thread whether the loss rescued a take and reconnects off it.
+     * Shows {@code message} as an error with the Reconnect action: every
+     * notice that offers it leaves the person with no audio. The action reads
+     * on the FX thread whether the loss rescued a take and reconnects off it.
      */
     private void notifyWithReconnect(String message) {
         try {
-            notifications.notify(message, RECONNECT_ACTION,
+            notifications.notify(NotificationLevel.ERROR, message, RECONNECT_ACTION,
                     () -> reconnectLostDevice(takeRescuedQuery.getAsBoolean()));
         } catch (RuntimeException e) {
             LOG.log(Level.WARNING, "NotificationManager rejected message", e);
@@ -2135,7 +2134,12 @@ final class DefaultAudioEngineController implements AudioEngineController {
      * <p>Another device's arrival repeats the lost device's state in the
      * words of its cause (ruling E126); a failed reopen of the lost device's
      * return says so with one of E112's reasons and offers Reconnect, and the
-     * engine's own message goes to the log only (ruling E129).</p>
+     * engine's own message goes to the log only (ruling E129). A return that
+     * reopens on the lost device says that the device reconnected and that
+     * Play continues; one whose reopen landed on another device says which
+     * device the audio is on and offers the audio settings (ruling R16a).
+     * When the loss rescued a take it says nothing, and the record
+     * coordinator tells the person that Record continues the take.</p>
      */
     private synchronized void onDeviceArrived(DeviceId arrived) {
         if (engineState != EngineState.DEVICE_LOST) {
@@ -2148,19 +2152,53 @@ final class DefaultAudioEngineController implements AudioEngineController {
             // device, so a user who plugged in the wrong interface is told
             // which one is still missing. Nothing is reopened.
             LOG.info("Audio device arrived while " + watched + " is lost, but it is not that device: " + arrived);
-            notifyQuietly(anotherDeviceArrivedMessage(watched, lostCause, arrived));
+            notifyWithAudioSettingsQuietly(NotificationLevel.WARNING,
+                    anotherDeviceArrivedMessage(watched, lostCause, arrived));
             return;
         }
         LOG.info("Lost audio device returned: " + arrived);
+        // Read before the reopen: the reopen's STOPPED is what moves a rescued take's record state on.
+        boolean takeRescued = takeRescuedAtTheReturn();
         Reopen reopen = reopenLostStream(null, null,
                 e -> notifyWithReconnect(returnNotReopenedMessage(watched, reconnectFailureReason(e))));
-        if (!reopen.reopened()) {
+        if (!reopen.reopened() || takeRescued) {
+            // A rescued take's return is the record coordinator's to announce: Record, not Play, continues it.
             return;
         }
+        // The ladder accepts any rung here: the lost device's own open can fail and a fallback rung open instead.
+        Optional<DeviceId> current = audioEngine.openStreamDevice();
+        if (current.isPresent() && !sameDevice(watched, current.get())) {
+            notifyWithAudioSettingsQuietly(NotificationLevel.WARNING,
+                    returnReopenedOnAnotherDeviceMessage(current.get(), watched));
+            return;
+        }
+        notifyQuietly(NotificationLevel.SUCCESS,
+                DeviceNames.atSentenceStart(watched) + " reconnected. Press Play to continue.");
+    }
+
+    /**
+     * The notice of the lost device's return whose reopen landed on another
+     * device (ruling R16a): the lost device's own open failed and a fallback
+     * rung opened. A device with no name to show is "another audio device"
+     * when it carries the audio and "the lost device" when it is the lost one.
+     */
+    static String returnReopenedOnAnotherDeviceMessage(DeviceId current, DeviceId lost) {
+        return "Audio is now on " + DeviceNames.shown(current).orElse("another audio device") + "; "
+                + DeviceNames.shown(lost).orElse("the lost device")
+                + " could not be reopened. Press Play to continue, or choose the device in Audio Settings.";
+    }
+
+    /**
+     * Whether the loss rescued a take, read at the lost device's return. A
+     * query that throws is logged and read as yes: the reopen still runs, and
+     * no return notice can contradict the record coordinator's.
+     */
+    private boolean takeRescuedAtTheReturn() {
         try {
-            notifications.notify("Audio device reconnected — review recovered take and re-arm transport");
+            return takeRescuedQuery.getAsBoolean();
         } catch (RuntimeException e) {
-            LOG.log(Level.WARNING, "NotificationManager rejected message", e);
+            LOG.log(Level.WARNING, "Whether the loss rescued a take could not be read at the device's return", e);
+            return true;
         }
     }
 
@@ -2444,7 +2482,7 @@ final class DefaultAudioEngineController implements AudioEngineController {
         }
         if (reopen.reopened()) {
             if (!takeRescued) {
-                notifyQuietly(name + " is responding again. Press Play to continue.");
+                notifyQuietly(NotificationLevel.SUCCESS, name + " is responding again. Press Play to continue.");
             }
             return;
         }
@@ -2566,7 +2604,8 @@ final class DefaultAudioEngineController implements AudioEngineController {
         // the next event must still be handleable.
         LOG.log(Level.WARNING, "Format-change reopen failed", failure);
         try {
-            notifications.notify("Audio engine reconfiguration failed: " + failure.getMessage());
+            notifications.notifyWithAudioSettings(NotificationLevel.ERROR,
+                    "Audio engine reconfiguration failed: " + failure.getMessage());
         } catch (RuntimeException ignored) { /* best-effort */ }
         // Always end up in STOPPED so the user can re-arm transport
         // even after a failed reopen.
@@ -2602,7 +2641,8 @@ final class DefaultAudioEngineController implements AudioEngineController {
             answerTheReopenAwaitingPanel(awaiting.joinedBy(watched, requested));
             return;
         }
-        notifyQuietly("Reconfiguring audio engine…");
+        // Log only, no notice (story 339, ruling R2).
+        LOG.info("Reconfiguring the audio engine for " + watched + " at the driver's request");
         setEngineState(EngineState.RECONFIGURING);
         reopenAsFound(new ResetReopen(watched, requested, false, false));
     }
@@ -2631,8 +2671,8 @@ final class DefaultAudioEngineController implements AudioEngineController {
     }
 
     /**
-     * Steps 1 to 9 of a reopen a driver asked for; its "Reconfiguring audio
-     * engine…" and RECONFIGURING are already out. A stream open now is
+     * Steps 1 to 9 of a reopen a driver asked for; its log line and
+     * RECONFIGURING are already out. A stream open now is
      * restored as it is now, which after a wait is a stream a Play opened
      * once the panel closed (ruling E289); otherwise the stream is restored
      * as {@code reopen} found it at the request.
@@ -2834,12 +2874,12 @@ final class DefaultAudioEngineController implements AudioEngineController {
         if (isSampleRateChange && rateActuallyDiffers) {
             int newRateKhz = (int) Math.round(proposed.get().sampleRate() / 1000.0);
             audioEngine.getSampleRateConversionCache().invalidateAll();
-            notifyQuietly("Driver moved to " + newRateKhz
+            notifyWithAudioSettingsQuietly(NotificationLevel.WARNING, "Driver moved to " + newRateKhz
                     + "kHz — SRC inserted at device boundary. "
                     + "Pick the matching project rate from the driver "
                     + "panel to avoid SRC.");
         } else {
-            notifyQuietly("Audio engine reconfigured");
+            notifyQuietly(NotificationLevel.INFO, "Audio engine reconfigured");
         }
 
         // 8. Run the post-reconfigure callback — the same hook
@@ -2950,8 +2990,8 @@ final class DefaultAudioEngineController implements AudioEngineController {
      */
     private void refuseFormatChangeReopen() {
         LOG.severe("Format-change reopen refused: " + PUMP_STILL_RENDERING);
-        notifyQuietly("Audio device reconfiguration was refused because the render pump"
-                + " is still active: " + PUMP_STILL_RENDERING);
+        notifyWithAudioSettingsQuietly(NotificationLevel.ERROR, "Audio device reconfiguration was refused because"
+                + " the render pump is still active: " + PUMP_STILL_RENDERING);
         runPostReconfigureCallback();
         setEngineState(EngineState.STOPPED);
     }
@@ -2976,11 +3016,27 @@ final class DefaultAudioEngineController implements AudioEngineController {
     /**
      * Tells the user, never letting a rejected message break the flow.
      *
+     * @param level   the notice's severity
      * @param message the user-facing message
      */
-    private void notifyQuietly(String message) {
+    private void notifyQuietly(NotificationLevel level, String message) {
         try {
-            notifications.notify(message);
+            notifications.notify(level, message);
+        } catch (RuntimeException e) {
+            LOG.log(Level.WARNING, "NotificationManager rejected message", e);
+        }
+    }
+
+    /**
+     * Tells the user and offers the audio settings, never letting a rejected
+     * message break the flow.
+     *
+     * @param level   the notice's severity
+     * @param message the user-facing message
+     */
+    private void notifyWithAudioSettingsQuietly(NotificationLevel level, String message) {
+        try {
+            notifications.notifyWithAudioSettings(level, message);
         } catch (RuntimeException e) {
             LOG.log(Level.WARNING, "NotificationManager rejected message", e);
         }
@@ -3674,8 +3730,8 @@ final class DefaultAudioEngineController implements AudioEngineController {
         // ladder's ACTUAL head (PortAudio when available, else Java Sound),
         // instead of silently routing them elsewhere.
         try {
-            notifications.notify(name + " not available — falling back to "
-                    + ladder.get(0).backend().name());
+            notifications.notifyWithAudioSettings(NotificationLevel.WARNING,
+                    name + " not available — falling back to " + ladder.get(0).backend().name());
         } catch (RuntimeException e) {
             LOG.log(Level.WARNING, "NotificationManager rejected fallback message", e);
         }
@@ -3886,7 +3942,7 @@ final class DefaultAudioEngineController implements AudioEngineController {
         portAudioUnavailableNoticeShown = true;
         LOG.log(Level.WARNING, "PortAudio could not be built, so Java Sound plays and records for"
                 + " settings that name no backend: " + failed.reason(), failed.failure());
-        notifyQuietly(PORTAUDIO_UNAVAILABLE_NOTICE);
+        notifyQuietly(NotificationLevel.WARNING, PORTAUDIO_UNAVAILABLE_NOTICE);
     }
 
     /**

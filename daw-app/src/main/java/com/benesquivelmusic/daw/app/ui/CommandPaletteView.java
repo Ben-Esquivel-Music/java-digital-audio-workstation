@@ -1,5 +1,6 @@
 package com.benesquivelmusic.daw.app.ui;
 
+import com.benesquivelmusic.daw.app.diagnostics.DeclaredSubject;
 import com.benesquivelmusic.daw.app.ui.icons.DawIcon;
 import com.benesquivelmusic.daw.app.ui.icons.IconNode;
 import javafx.beans.value.ChangeListener;
@@ -34,7 +35,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
-import java.util.logging.Logger;
 
 /**
  * Command palette overlay — a centered floating panel activated by
@@ -66,8 +66,6 @@ import java.util.logging.Logger;
  * {@link Stage#show()} and {@link Stage#hide()}.</p>
  */
 public final class CommandPaletteView {
-
-    private static final Logger LOG = Logger.getLogger(CommandPaletteView.class.getName());
 
     /** Marker prefix used internally to distinguish the "Recent" header row. */
     private static final String HEADER_RECENT = "__header_recent__";
@@ -298,11 +296,8 @@ public final class CommandPaletteView {
             return;
         }
         hide();
-        try {
-            entry.handler().run();
-        } catch (RuntimeException ex) {
-            LOG.warning("Command palette handler for '" + entry.label() + "' threw: " + ex);
-            throw ex;
+        if (!DeclaredSubject.paletteCommand(entry.label()).runGuarded(entry.handler())) {
+            return;
         }
         // Story 333 (the studio engineer's stage-7 N3): an exit is never offered back as the first recent
         // entry, so Ctrl+K then Enter cannot quit a session by repeating the last one's last command.

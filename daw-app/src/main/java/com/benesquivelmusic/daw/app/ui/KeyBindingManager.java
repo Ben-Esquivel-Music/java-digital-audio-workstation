@@ -103,6 +103,74 @@ public final class KeyBindingManager {
                                 + " is already assigned to " + conflict.get().displayName());
             }
         }
+        store(action, binding);
+    }
+
+    /**
+     * Two actions of a candidate binding set that share one key combination.
+     *
+     * @param combination the shared combination
+     * @param first       the earlier of the two actions in {@link DawAction} order
+     * @param second      the later of the two
+     */
+    public record BindingConflict(KeyCombination combination, DawAction first, DawAction second) {
+
+        public BindingConflict {
+            Objects.requireNonNull(combination, "combination must not be null");
+            Objects.requireNonNull(first, "first must not be null");
+            Objects.requireNonNull(second, "second must not be null");
+        }
+    }
+
+    /**
+     * Replaces the whole binding set with {@code candidate} and persists it,
+     * or changes nothing at all.
+     *
+     * <p>An action absent from {@code candidate}, or mapped to {@code null},
+     * is cleared. When two actions of the candidate share a combination (equal
+     * {@link KeyCombination#getName()}, as {@link #findConflict} compares)
+     * neither the bindings nor the preferences change, and every such pair is
+     * returned. Otherwise every action gets a stored entry, its combination or
+     * the cleared marker, as {@link #setBinding} stores one.</p>
+     *
+     * @param candidate the complete new binding set (must not be {@code null})
+     * @return every conflicting pair, ordered by its earlier action, then its
+     *         later one, in {@link DawAction} order; empty when the set was written
+     */
+    public List<BindingConflict> replaceAllBindings(Map<DawAction, KeyCombination> candidate) {
+        Objects.requireNonNull(candidate, "candidate must not be null");
+        EnumMap<DawAction, KeyCombination> replacement = new EnumMap<>(DawAction.class);
+        for (DawAction action : DawAction.values()) {
+            KeyCombination binding = candidate.get(action);
+            if (binding != null) {
+                replacement.put(action, binding);
+            }
+        }
+        List<BindingConflict> conflicts = conflictsIn(replacement);
+        if (!conflicts.isEmpty()) {
+            return conflicts;
+        }
+        for (DawAction action : DawAction.values()) {
+            store(action, replacement.get(action));
+        }
+        return List.of();
+    }
+
+    private static List<BindingConflict> conflictsIn(EnumMap<DawAction, KeyCombination> replacement) {
+        List<DawAction> bound = new ArrayList<>(replacement.keySet());
+        List<BindingConflict> conflicts = new ArrayList<>();
+        for (int earlier = 0; earlier < bound.size(); earlier++) {
+            KeyCombination combination = replacement.get(bound.get(earlier));
+            for (int later = earlier + 1; later < bound.size(); later++) {
+                if (replacement.get(bound.get(later)).getName().equals(combination.getName())) {
+                    conflicts.add(new BindingConflict(combination, bound.get(earlier), bound.get(later)));
+                }
+            }
+        }
+        return List.copyOf(conflicts);
+    }
+
+    private void store(DawAction action, KeyCombination binding) {
         if (binding != null) {
             bindings.put(action, binding);
             prefs.put(PREF_PREFIX + action.name(), binding.getName());

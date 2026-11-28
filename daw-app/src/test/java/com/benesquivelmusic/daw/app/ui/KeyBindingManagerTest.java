@@ -7,6 +7,8 @@ import javafx.scene.input.KeyCombination;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.prefs.Preferences;
@@ -301,6 +303,51 @@ class KeyBindingManagerTest {
         Optional<KeyCombination> result = reloaded.getBinding(DawAction.PLAY_STOP);
         assertThat(result).isPresent();
         assertThat(result.get().getName()).isEqualTo(custom.getName());
+    }
+
+    // ── Replacing the whole set ──────────────────────────────────────────────
+
+    @Test
+    void aReplacementThatSwapsTwoShortcutsBindsBothAndPersistsThem() {
+        KeyCombination play = DawAction.PLAY_STOP.defaultBinding();
+        KeyCombination stop = DawAction.STOP.defaultBinding();
+        Map<DawAction, KeyCombination> swapped = new EnumMap<>(manager.getAllBindings());
+        swapped.put(DawAction.PLAY_STOP, stop);
+        swapped.put(DawAction.STOP, play);
+
+        List<KeyBindingManager.BindingConflict> conflicts = manager.replaceAllBindings(swapped);
+
+        assertThat(conflicts).isEmpty();
+        assertThat(manager.getBinding(DawAction.PLAY_STOP).map(KeyCombination::getName)).contains(stop.getName());
+        assertThat(manager.getBinding(DawAction.STOP).map(KeyCombination::getName)).contains(play.getName());
+        assertThat(names(new KeyBindingManager(prefs).getAllBindings())).isEqualTo(names(swapped));
+    }
+
+    @Test
+    void aReplacementHoldingAConflictNamesThePairAndChangesNothing() {
+        Map<DawAction, KeyCombination> before = manager.getAllBindings();
+        KeyCombination shared = DawAction.TOGGLE_LOOP_RECORD.defaultBinding();
+        Map<DawAction, KeyCombination> clashing = new EnumMap<>(before);
+        clashing.put(DawAction.TOGGLE_POST_ROLL, shared);
+        clashing.remove(DawAction.PLAY_STOP);
+
+        List<KeyBindingManager.BindingConflict> conflicts = manager.replaceAllBindings(clashing);
+
+        assertThat(conflicts).singleElement().satisfies(conflict -> {
+            assertThat(conflict.first()).isEqualTo(DawAction.TOGGLE_LOOP_RECORD);
+            assertThat(conflict.second()).isEqualTo(DawAction.TOGGLE_POST_ROLL);
+            assertThat(conflict.combination().getName()).isEqualTo(shared.getName());
+        });
+        assertThat(names(manager.getAllBindings())).isEqualTo(names(before));
+        assertThat(names(new KeyBindingManager(prefs).getAllBindings()))
+                .as("nothing was stored, so nothing loads as cleared")
+                .isEqualTo(names(before));
+    }
+
+    private static Map<DawAction, String> names(Map<DawAction, KeyCombination> bindings) {
+        Map<DawAction, String> names = new EnumMap<>(DawAction.class);
+        bindings.forEach((action, binding) -> names.put(action, binding.getName()));
+        return names;
     }
 
     @Test

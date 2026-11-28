@@ -17,6 +17,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 @ExtendWith(JavaFxToolkitExtension.class)
 class MainControllerAudioSettingsWiringTest {
 
+    /** For the tests whose startup succeeds: they look at the applied configuration, not at a notice. */
+    private static final MainController.ActionNotificationSink IGNORED_NOTICES =
+            (level, message, actionLabel, action) -> { };
+
     @Test
     void startupAppliesPersistedAudioConfigurationOnAVirtualThread() throws Exception {
         SettingsModel model = Story307TestSupport.model("startupAudioConfiguration");
@@ -31,7 +35,7 @@ class MainControllerAudioSettingsWiringTest {
         Story307TestSupport.StubController controller =
                 new Story307TestSupport.StubController();
 
-        Thread worker = MainController.applyStartupAudioSettings(model, controller);
+        Thread worker = MainController.applyStartupAudioSettings(model, controller, IGNORED_NOTICES, () -> { });
 
         assertThat(controller.configurationApplied.await(5, TimeUnit.SECONDS)).isTrue();
         worker.join(TimeUnit.SECONDS.toMillis(5));
@@ -59,7 +63,7 @@ class MainControllerAudioSettingsWiringTest {
         controller.activeBackend = AudioEngineController.BACKEND_NONE;
         controller.provisionedBackend = "ASIO";
 
-        Thread worker = MainController.applyStartupAudioSettings(model, controller);
+        Thread worker = MainController.applyStartupAudioSettings(model, controller, IGNORED_NOTICES, () -> { });
 
         assertThat(controller.configurationApplied.await(5, TimeUnit.SECONDS)).isTrue();
         worker.join(TimeUnit.SECONDS.toMillis(5));

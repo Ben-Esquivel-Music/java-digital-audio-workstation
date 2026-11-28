@@ -61,9 +61,7 @@ class FailureSpineWiringSourceTest {
     /**
      * Story 338: the window starts the engine-health monitor
      * once, right after the engine-state bridge subscribed, and stops it in
-     * its disposal, in a step of its own before the bridge is cancelled; the
-     * engine controller's notices with an action reach the notification bar
-     * with that action.
+     * its disposal, in a step of its own before the bridge is cancelled.
      */
     @Test
     void theWindowStartsTheEngineHealthMonitorAfterTheBridgeAndStopsItBeforeTheBridgeIsCancelled()
@@ -72,8 +70,7 @@ class FailureSpineWiringSourceTest {
 
         assertThat(body(main, "private void initialize()"))
                 .contains("engineStateBridge.subscribeTo(audioEngineController);"
-                        + " audioEngineController.startEngineHealthMonitor();")
-                .contains("notificationBar.show(NotificationLevel.WARNING, message, actionLabel, action);");
+                        + " audioEngineController.startEngineHealthMonitor();");
         assertThat(occurrences(main, "startEngineHealthMonitor()")).as("started once").isEqualTo(1);
         assertThat(body(main, "java.util.concurrent.CompletionStage<Void> disposeWindowLifetime()"))
                 .containsSubsequence("}, () -> { if (audioEngineController != null) {"
@@ -234,9 +231,9 @@ class FailureSpineWiringSourceTest {
      * default provision can open the first stream; every reconfigure
      * refreshes its source; the window's disposal undoes the wiring, both
      * callbacks included, in a step of its own before every other window is
-     * hidden; the window's engine sink shows an information notice at the
-     * bar's information level. {@code ClockBadgeDuringATakeTest} runs the
-     * wiring method and {@code UiScaleLayoutTest} the mount.
+     * hidden. {@code ClockBadgeDuringATakeTest} runs the wiring method,
+     * {@code UiScaleLayoutTest} the mount and {@code NotificationBarSinkTest}
+     * the sink's levels.
      */
     @Test
     void theWindowBuildsWiresAndMountsItsClockBadgeOnceAndUndoesItInItsDisposal() throws IOException {
@@ -244,7 +241,7 @@ class FailureSpineWiringSourceTest {
 
         assertThat(body(main, "private void initialize()")).containsSubsequence(
                 "audioEngineController.startEngineHealthMonitor();",
-                "clockStatusIndicator = new ClockStatusIndicator(engineNotifications,"
+                "clockStatusIndicator = new ClockStatusIndicator(windowNotifications,"
                         + " TakeClockMarks.of(() -> transportController),"
                         + " ClockStatusIndicator.engineClock(audioEngine, audioEngineController), dispatcher());"
                         + " clockStatusIndicatorDisposal = installClockStatusIndicator(clockStatusIndicator,"
@@ -252,11 +249,7 @@ class FailureSpineWiringSourceTest {
                         + " mountClockStatusIndicator(transportBar, statusLabel, clockStatusIndicator);",
                 "audioEngineController.installDefaultProvision();")
                 .contains("engineBinder.refreshPerformanceMonitor(); if (clockStatusIndicator != null) {"
-                        + " clockStatusIndicator.refresh(); } }), engineNotifications);")
-                .as("the relock notice's level (ruling E110)")
-                .contains("@Override public void notifyInformation(String message) { postFx(() -> {"
-                        + " if (notificationBar != null) { notificationBar.show(NotificationLevel.INFO, message); }"
-                        + " }); } };");
+                        + " clockStatusIndicator.refresh(); } }), windowNotifications);");
         assertThat(body(main, "static Runnable installClockStatusIndicator("))
                 .isEqualTo("{ Runnable pulseRemoval = dispatcher.addPulseParticipant(indicator::pulse);"
                         + " controller.setStreamOpenedCallback(indicator::streamOpened);"

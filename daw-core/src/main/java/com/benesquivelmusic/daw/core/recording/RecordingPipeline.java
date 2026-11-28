@@ -2237,8 +2237,8 @@ public final class RecordingPipeline {
      * {@code null} logs at WARNING. Called on the {@code capture-flush}
      * thread only; a sink that touches the UI must marshal itself. A sink
      * that throws a {@link RuntimeException} is logged and ignored; it can
-     * never end a take. Story 339 injects the production notification seam.
-     * Must be called before {@link #prepare(long)}.
+     * never end a take. In the application, the record coordinator sets it
+     * for each take. Must be called before {@link #prepare(long)}.
      */
     public void setWarningSink(Consumer<String> warningSink) {
         requireInactive("warning sink");

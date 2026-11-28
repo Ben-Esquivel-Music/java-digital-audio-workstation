@@ -134,7 +134,7 @@ class MixerEditsAreRefusedWhileProjectActionsAreNotAllowedTest {
         dispatcher = new FxDispatcher();
         runOnFx(() -> {
             wiring = TrackControlWiring.standalone(project, dispatcher, null, allowed::get);
-            mixerView = new MixerView(project, undo, dispatcher, () -> wiring, allowed::get);
+            mixerView = new MixerView(project, undo, dispatcher, () -> wiring, allowed::get, NotificationManager.noop());
             stage = new Stage();
             stage.setScene(new Scene(new StackPane(mixerView), 1200, 700));
             stage.show();
@@ -291,7 +291,8 @@ class MixerEditsAreRefusedWhileProjectActionsAreNotAllowedTest {
     }
 
     private void vcaMuteThroughTheFallback() throws Exception {
-        MixerView orphan = onFx(() -> new MixerView(project, undo, dispatcher, () -> null, allowed::get));
+        MixerView orphan = onFx(() -> new MixerView(project, undo, dispatcher, () -> null, allowed::get,
+                NotificationManager.noop()));
         try {
             Button vcaMute = onFx(() -> nodes(orphan.getVcaStrips()).filter(Button.class::isInstance)
                     .map(Button.class::cast).filter(button -> "M".equals(button.getText()))

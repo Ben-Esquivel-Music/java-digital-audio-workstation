@@ -295,6 +295,12 @@ public final class MainController {
     private SettingsModel settingsModel;
     private NotificationBar notificationBar;
     /**
+     * The window's one {@link NotificationManager}, over {@link #notificationBar}:
+     * built in {@link #initialize()} before the engine controller, and given to
+     * every surface that takes a notification sink.
+     */
+    private NotificationBarSink windowNotifications;
+    /**
      * Story 322 — the ONE session-level input device (§5.6 "Per-track input
      * device"), built by {@link #createSessionInputSelection()} over the
      * app-scoped settings and shared by the track-strip and track-creation
@@ -1619,49 +1625,21 @@ public final class MainController {
         // taps the raw input signal per armed track before any processing.
         audioEngine.setInputLevelMonitorRegistry(inputLevelMonitorRegistry);
         metronome = new Metronome(project.getFormat().sampleRate(), project.getFormat().channels());
-        // Story 327 (Recording Reliability book §6.3): the engine
-        // controller's messages — a lost device, a failed reopen, a backend
-        // fallback — ride a toast-backed sink, the same shape as the
-        // track-budget sink below; the no-op sink is never a construction
-        // default. Story 339 owns the app-wide notification injection this
-        // sink stands in for. Messages come from whichever thread acted — a
-        // device event, a driver's reset, the engine-health monitor's stall
-        // verdict, a Reconnect — so each is posted to the FX thread, and the bar is
-        // read THERE: postFx always ends in a Platform.runLater (FxDispatcher:
-        // unconditional, never run inline), and this is initialize() on the
-        // FX thread, so no posted runnable can run before initialize() has
-        // returned — by which time initializeNotificationBar() below has
-        // built the bar. A null check on the calling thread would instead
-        // have dropped the startup apply's messages, which can arrive before
-        // the bar exists.
-        NotificationManager engineNotifications = new NotificationManager() {
-            @Override
-            public void notify(String message) {
-                postFx(() -> {
-                    if (notificationBar != null) {
-                        notificationBar.show(NotificationLevel.WARNING, message);
-                    }
-                });
-            }
-
-            @Override
-            public void notify(String message, String actionLabel, Runnable action) {
-                postFx(() -> {
-                    if (notificationBar != null) {
-                        notificationBar.show(NotificationLevel.WARNING, message, actionLabel, action);
-                    }
-                });
-            }
-
-            @Override
-            public void notifyInformation(String message) {
-                postFx(() -> {
-                    if (notificationBar != null) {
-                        notificationBar.show(NotificationLevel.INFO, message);
-                    }
-                });
-            }
-        };
+        // The window's one notification sink (Recording Reliability book
+        // §6.3; Failure Surfacing book §4.5): the engine controller, the clock
+        // badge, the CPU budget binding and every mixer view are given this
+        // object, never a no-op default. Notices come from whichever thread
+        // acted — a device event, a driver's reset, the engine-health
+        // monitor's stall verdict, a Reconnect — so the sink posts each to the
+        // FX thread and reads the bar THERE: postFx always ends in a
+        // Platform.runLater (FxDispatcher: unconditional, never run inline),
+        // and this is initialize() on the FX thread, so no posted runnable can
+        // run before initialize() has returned — by which time
+        // initializeNotificationBar() below has built the bar. A null check
+        // on the calling thread would instead have dropped the startup
+        // apply's messages, which can arrive before the bar exists.
+        windowNotifications = new NotificationBarSink(() -> notificationBar, this::postFx,
+                this::onOpenAudioSettings, System::nanoTime, InstantSource.system());
         audioEngineController = new DefaultAudioEngineController(audioEngine, () ->
                 postFx(() -> {
                     applyProjectInfoLabels();
@@ -1670,6 +1648,13 @@ public final class MainController {
                     // change in SettingsDialog → applyConfiguration) so the
                     // enforcer's blockBudgetNanos stays in sync with the live format.
                     installTrackCpuBudgetEnforcer();
+                    // The device may have changed: the cue-bus check and the
+                    // output pickers read the new device's outputs.
+                    MixerView currentMixer = viewNavigationController == null ? null
+                            : viewNavigationController.getMixerView();
+                    if (currentMixer != null) {
+                        currentMixer.refresh();
+                    }
                     // Story 314 review: the PerformanceMonitor's per-block budget is
                     // fixed at construction, so a mid-session format apply must
                     // replace the binder-wired monitor too or CPU% and underrun
@@ -1683,7 +1668,7 @@ public final class MainController {
                     if (clockStatusIndicator != null) {
                         clockStatusIndicator.refresh();
                     }
-                }), engineNotifications);
+                }), windowNotifications);
         // Story 327 — the DEVICE_LOST / reconnect bridge (Recording
         // Reliability book §6.5): subscribed once, here, before the default
         // provision below can open the first stream — the controller's
@@ -1711,7 +1696,7 @@ public final class MainController {
         audioEngineController.startEngineHealthMonitor();
         // Story 338 — the clock badge, mounted and following the engine before
         // the default provision below can open the first stream.
-        clockStatusIndicator = new ClockStatusIndicator(engineNotifications,
+        clockStatusIndicator = new ClockStatusIndicator(windowNotifications,
                 TakeClockMarks.of(() -> transportController),
                 ClockStatusIndicator.engineClock(audioEngine, audioEngineController), dispatcher());
         clockStatusIndicatorDisposal = installClockStatusIndicator(clockStatusIndicator, audioEngineController,
@@ -1752,7 +1737,7 @@ public final class MainController {
         // first project already prunes by it. A stored policy that cannot be
         // read deletes nothing until one is applied, and the user is warned:
         // the warning is posted, so it shows once initialize() has built the
-        // notification bar (as for engineNotifications above).
+        // notification bar (as for windowNotifications above).
         backupRetentionController = new BackupRetentionController(new BackupRetentionPolicyStore(), checkpointManager);
         deliverStoredRetention(backupRetentionController, message -> postFx(() -> {
             if (notificationBar != null) {
@@ -2507,13 +2492,6 @@ public final class MainController {
         scroller.viewportBoundsProperty().addListener(reserveScrollBar);
     }
 
-    /** Applies restart-scoped persisted audio preferences away from the FX thread. */
-    static Thread applyStartupAudioSettings(
-            SettingsModel settings, AudioEngineController controller) {
-        return applyStartupAudioSettings(settings, controller,
-                (level, message, actionLabel, action) -> { }, () -> { });
-    }
-
     /**
      * Applies persisted audio preferences and exposes any failure through the
      * injected actionable-notification seam. Production marshals that seam
@@ -2559,7 +2537,7 @@ public final class MainController {
                         NotificationLevel.ERROR,
                         "Startup audio configuration failed for " + endpoint + ": " + reason
                                 + ". Reconnect the device or choose another in Audio Settings.",
-                        "Open Audio Settings",
+                        NotificationBarSink.OPEN_AUDIO_SETTINGS,
                         openAudioSettings);
             }
         });
@@ -3261,8 +3239,9 @@ public final class MainController {
      * Rebuilds every project-scoped surface after a project load / new
      * ({@code ProjectLifecycleController.rebuildUI}) or a snapshot restore.
      * The control-wiring generation is rebuilt FIRST and the fresh
-     * {@link MixerView} is constructed over it through the four-argument
-     * constructor (story 322 fix round, N1), so the view's first
+     * {@link MixerView} is constructed over it, and over the window's
+     * notification sink, through the hosted constructor (story 322 fix
+     * round, N1), so the view's first
      * {@code refresh()} binds through the new generation and never builds a
      * standalone wiring — constructing the view before the rebuild would bind
      * its strips through the previous project's registry.
@@ -3272,7 +3251,7 @@ public final class MainController {
         // project, before any strip of either surface is (re)built below.
         rebuildTrackControlWiring();
         MixerView newMixerView = new MixerView(project, undoManager, dispatcher(), this::trackControlWiring,
-                this::projectActionsAllowed);
+                this::projectActionsAllowed, windowNotifications);
         newMixerView.setPluginRegistry(pluginRegistry);
         wirePluginRackEditors(newMixerView);
         if (pluginViewController != null) pluginViewController.reconcileGraph();
@@ -3619,6 +3598,7 @@ public final class MainController {
                     }
                     // The window's edit gate the MixerView reads where its intents are handled.
                     @Override public boolean projectActionsAllowed() { return MainController.this.projectActionsAllowed(); }
+                    @Override public NotificationManager notifications() { return windowNotifications; }
                     @Override public com.benesquivelmusic.daw.core.mastering.MasteringChain masteringChain() {
                         return audioEngine.getMasteringChain();
                     }
@@ -4389,14 +4369,8 @@ public final class MainController {
             // Subscribe a UI binding that throttles toast notifications
             // (one per track per 30 s) and refreshes the mixer view's
             // degraded badge set on the JavaFX thread.
-            NotificationManager toastSink = message -> {
-                if (notificationBar != null) {
-                    postFx(() -> notificationBar.show(
-                            NotificationLevel.WARNING, message));
-                }
-            };
             trackBudgetUiBinding = new TrackBudgetUiBinding(
-                    toastSink,
+                    windowNotifications,
                     this::trackNameFor,
                     _ -> {
                         MixerView mv = viewNavigationController != null
@@ -6377,9 +6351,10 @@ public final class MainController {
     /**
      * Lazily compose the singleton {@link RenderQueue}. The queue is
      * scoped to the application lifetime — it survives project changes
-     * because batch renders are a tool, not project state. On startup we
-     * load any persisted snapshots and prompt the user if a non-empty
-     * queue is found ("Resume / Retry / Clear").
+     * because batch renders are a tool, not project state. When it is
+     * composed (the first time the Render Queue window opens) it loads any
+     * persisted snapshots and, if one is unfinished, deletes them and says
+     * so ({@link SavedRenderQueuePrompt}).
      */
     private RenderQueue ensureRenderQueue() {
         if (renderQueue != null) return renderQueue;
@@ -6427,17 +6402,17 @@ public final class MainController {
                 });
             });
         });
-        // Prompt Resume / Retry / Clear if a non-empty persisted queue
-        // exists from a prior session. The actual render configs are not
-        // persisted today, so all three options are an acknowledgement;
-        // "Clear" deletes the persisted snapshot file.
+        // A prior session left an unfinished job: the render configs are
+        // not persisted, so it cannot be resumed, and keeping the list would
+        // not keep it either — the next normal exit persists the in-memory
+        // queue over it (ruling R14).
         try {
             var snapshots = renderQueue.loadPersisted();
             boolean hasUnfinished = snapshots.stream()
                     .anyMatch(s -> !s.phase().isTerminal()
                             || s.phase() == com.benesquivelmusic.daw.sdk.export.JobProgress.Phase.FAILED);
             if (hasUnfinished) {
-                promptResumeRetryClear(snapshots.size());
+                clearSavedRenderJobsAndSaySo(snapshots.size());
             }
         } catch (java.io.IOException e) {
             LOG.log(Level.WARNING, "Failed to load persisted render queue", e);
@@ -6445,39 +6420,19 @@ public final class MainController {
         return renderQueue;
     }
 
-    private void promptResumeRetryClear(int jobCount) {
-        javafx.scene.control.ButtonType resume = new javafx.scene.control.ButtonType("Resume");
-        javafx.scene.control.ButtonType retry  = new javafx.scene.control.ButtonType("Retry");
-        javafx.scene.control.ButtonType clear  = new javafx.scene.control.ButtonType("Clear",
-                javafx.scene.control.ButtonBar.ButtonData.OTHER);
-        javafx.scene.control.Alert alert = new javafx.scene.control.Alert(
-                javafx.scene.control.Alert.AlertType.CONFIRMATION);
-        if (rootPane.getScene() != null && rootPane.getScene().getWindow() != null) {
-            alert.initOwner(rootPane.getScene().getWindow());
+    private void clearSavedRenderJobsAndSaySo(int jobCount) {
+        // The notice is shown even when the delete fails: the next normal exit overwrites the file anyway.
+        try {
+            renderQueue.clearPersisted();
+        } catch (java.io.IOException e) {
+            LOG.log(Level.WARNING, "Failed to clear persisted render queue", e);
         }
-        alert.setTitle("Resume Render Queue");
-        alert.setHeaderText("Found " + jobCount + " job(s) from previous session");
-        alert.setContentText(
-                "Resume — keep the previous queue snapshot.\n"
-              + "Retry — keep the snapshot (retry not yet implemented).\n"
-              + "Clear — discard the persisted queue file.");
-        alert.getButtonTypes().setAll(resume, retry, clear);
-        ThemeManager.getDefault().applyTo(alert.getDialogPane());
-        alert.showAndWait().ifPresent(choice -> {
-            // All three choices clear the persisted snapshot to avoid a
-            // recurring prompt on every restart. Resume / Retry are
-            // otherwise no-ops in this MVP — full restart of failed jobs
-            // requires re-creating the original RenderJob (which carries
-            // the export config); that wiring will land alongside the
-            // per-dialog "Add to queue" buttons.
-            if (renderQueue != null) {
-                try {
-                    renderQueue.clearPersisted();
-                } catch (java.io.IOException e) {
-                    LOG.log(Level.WARNING, "Failed to clear persisted render queue", e);
-                }
-            }
-        });
+        javafx.scene.control.Alert notice = SavedRenderQueuePrompt.build(jobCount);
+        if (rootPane.getScene() != null && rootPane.getScene().getWindow() != null) {
+            notice.initOwner(rootPane.getScene().getWindow());
+        }
+        ThemeManager.getDefault().applyTo(notice.getDialogPane());
+        notice.showAndWait();
     }
 
     /**

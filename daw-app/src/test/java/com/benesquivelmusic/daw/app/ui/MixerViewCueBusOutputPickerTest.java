@@ -9,6 +9,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -201,6 +202,68 @@ class MixerViewCueBusOutputPickerTest {
         }));
 
         view.validateCueBusesAgainstDevice(messages::add);
+        assertThat(view.getDisabledCueBusIds()).isEmpty();
+    }
+
+    /** A view built as the window builds it, warning through {@code sink}. */
+    private MixerView createHostedOnFxThread(DawProject project, NotificationManager sink) throws Exception {
+        AtomicReference<MixerView> ref = new AtomicReference<>();
+        runOnFxThread(() -> ref.set(new MixerView(project, null, null, null, () -> true, sink)));
+        return ref.get();
+    }
+
+    private static List<AudioChannelInfo> twoOutputChannels() {
+        return List.of(new AudioChannelInfo(0, "Main Out L"), new AudioChannelInfo(1, "Main Out R"));
+    }
+
+    @Test
+    void refreshWarnsThroughTheInjectedSinkOfABusWhoseOutputPairTheDeviceLacks() throws Exception {
+        DawProject project = new DawProject("Test", AudioFormat.CD_QUALITY);
+        project.getCueBusManager().createCueBus("Drum HP", 5);
+        List<String> messages = new CopyOnWriteArrayList<>();
+        MixerView view = createHostedOnFxThread(project, messages::add);
+
+        runOnFxThread(() -> {
+            view.setOutputChannelInfoSupplier(MixerViewCueBusOutputPickerTest::twoOutputChannels);
+            view.refresh();
+        });
+
+        assertThat(messages).singleElement().asString().contains("Drum HP");
+    }
+
+    @Test
+    void refreshSendsNothingForABusOnAPairTheDeviceHas() throws Exception {
+        DawProject project = new DawProject("Test", AudioFormat.CD_QUALITY);
+        project.getCueBusManager().createCueBus("Main HP", 0);
+        List<String> messages = new CopyOnWriteArrayList<>();
+        MixerView view = createHostedOnFxThread(project, messages::add);
+
+        runOnFxThread(() -> {
+            view.setOutputChannelInfoSupplier(MixerViewCueBusOutputPickerTest::twoOutputChannels);
+            view.refresh();
+        });
+
+        assertThat(messages).isEmpty();
+        assertThat(view.getDisabledCueBusIds()).isEmpty();
+    }
+
+    /** Story 339, ruling R9: with no channel list, every strip draws normally. */
+    @Test
+    void refreshAfterTheChannelListEmptiesLeavesNoBusDisabled() throws Exception {
+        DawProject project = new DawProject("Test", AudioFormat.CD_QUALITY);
+        project.getCueBusManager().createCueBus("Drum HP", 5);
+        MixerView view = createHostedOnFxThread(project, NotificationManager.noop());
+        runOnFxThread(() -> {
+            view.setOutputChannelInfoSupplier(MixerViewCueBusOutputPickerTest::twoOutputChannels);
+            view.refresh();
+        });
+        assertThat(view.getDisabledCueBusIds()).as("premise: the bus is disabled").hasSize(1);
+
+        runOnFxThread(() -> {
+            view.setOutputChannelInfoSupplier(List::of);
+            view.refresh();
+        });
+
         assertThat(view.getDisabledCueBusIds()).isEmpty();
     }
 }

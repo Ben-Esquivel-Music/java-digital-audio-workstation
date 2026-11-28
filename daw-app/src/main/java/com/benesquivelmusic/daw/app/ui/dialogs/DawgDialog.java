@@ -27,6 +27,7 @@ import java.util.Locale;
 import java.util.MissingResourceException;
 import java.util.Objects;
 import java.util.ResourceBundle;
+import java.util.logging.Logger;
 
 /**
  * Shared dialog skeleton implementing the UI Design Book §5.9
@@ -53,6 +54,15 @@ import java.util.ResourceBundle;
  *       a Cancel/secondary button is present (Cancel + Esc are the
  *       primary dismiss paths, §5.9) and kept only for informational
  *       dialogs that have no Cancel.</li>
+ *   <li><strong>Closable by construction.</strong> When it shows, a dialog
+ *       that JavaFX would refuse to close without an answer
+ *       ({@link DialogDismissibility#isDismissible}: no button, or several
+ *       and none a cancel button) gets a hidden Cancel
+ *       ({@link DialogDismissibility#installHiddenCancel}) and a WARNING in
+ *       the log naming its title, so the window's close box, the header
+ *       glyph and {@code close()} always dismiss it (a keyboard Escape does
+ *       not, see {@link DialogDismissibility}). A dialog that already closes
+ *       is left as it is.</li>
  * </ul>
  *
  * <p>Existing dialogs adopt the chrome by changing
@@ -76,6 +86,8 @@ import java.util.ResourceBundle;
  * @see LegacyDialog
  */
 public class DawgDialog<R> extends Dialog<R> {
+
+    private static final Logger LOG = Logger.getLogger(DawgDialog.class.getName());
 
     /** Resource bundle for chrome strings (Skill §14) — {@link Locale#ROOT}. */
     private static final ResourceBundle MESSAGES = ResourceBundle.getBundle(
@@ -161,7 +173,8 @@ public class DawgDialog<R> extends Dialog<R> {
      * {@link #setHeaderText(String)}, populate
      * {@link DialogPane#setContent(Node)} (or use {@link #addSection}),
      * and wire {@link ButtonType}s as before — the chrome is already in
-     * place.
+     * place. One that is shown with no way to close it gets a hidden
+     * Cancel (see the class comment).
      */
     public DawgDialog() {
         body.getStyleClass().add("dawg-dialog-body");
@@ -173,6 +186,8 @@ public class DawgDialog<R> extends Dialog<R> {
         // added later still retracts the (now redundant) header glyph.
         getDialogPane().getButtonTypes().addListener(
                 (InvalidationListener) o -> installCloseGlyphIfAppropriate());
+        // Registered before the screen cap so the cap measures the footer the dialog shows with.
+        addEventHandler(DialogEvent.DIALOG_SHOWING, _ -> keepDismissible());
         // Story 335 (studio ruling R6, amendment A22) — the window never
         // extends past its screen (see capPreferredSize): capped before it
         // sizes itself, checked once its window shows, re-fitted when the UI
@@ -190,6 +205,22 @@ public class DawgDialog<R> extends Dialog<R> {
             capPreferredSize();
             fitToScreen(true);
         });
+    }
+
+    /**
+     * Gives a dialog that JavaFX would refuse to close without an answer a
+     * hidden Cancel ({@link DialogDismissibility#installHiddenCancel}), and
+     * says so in the log for the developer who left it out. A dialog that
+     * already closes is not touched.
+     */
+    private void keepDismissible() {
+        if (DialogDismissibility.isDismissible(getDialogPane())) {
+            return;
+        }
+        DialogDismissibility.installHiddenCancel(this);
+        LOG.warning(() -> "Dialog \"" + getTitle() + "\" (" + getClass().getName()
+                + ") has no button that closes it without an answer; a hidden Cancel was added"
+                + " so its close box, header glyph and close() dismiss it");
     }
 
     // ── Fluent API ───────────────────────────────────────────────────────────

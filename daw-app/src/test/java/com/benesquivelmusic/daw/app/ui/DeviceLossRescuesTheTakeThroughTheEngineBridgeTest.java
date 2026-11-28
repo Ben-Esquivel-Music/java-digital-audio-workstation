@@ -259,7 +259,7 @@ class DeviceLossRescuesTheTakeThroughTheEngineBridgeTest {
      * lost, because the bridge carries the device captured at the transition:
      * the rescue names and registers it, and the STOPPED that follows,
      * carrying the other device, ends the loss without a seek and with the
-     * "did not return" INFO — shown on that STOPPED turn, right behind the
+     * "Audio is now on" INFO — shown on that STOPPED turn, right behind the
      * loss's turn, so it precedes the rescue WARNING, which waits for the
      * seal and the publication turn. The FX thread is held while the
      * device-event thread and the publisher's executor post behind it, so

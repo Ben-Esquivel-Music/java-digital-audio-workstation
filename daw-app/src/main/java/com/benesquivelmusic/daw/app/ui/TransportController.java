@@ -489,7 +489,7 @@ final class TransportController implements TransportIntentHandler {
         statusBarLabel.setText(message);
         statusBarLabel.setGraphic(IconNode.of(DawIcon.HEADPHONES, 12));
         notificationBar.show(NotificationLevel.ERROR, message,
-                "Open Audio Settings", openAudioSettings);
+                NotificationBarSink.OPEN_AUDIO_SETTINGS, openAudioSettings);
         return false;
     }
 

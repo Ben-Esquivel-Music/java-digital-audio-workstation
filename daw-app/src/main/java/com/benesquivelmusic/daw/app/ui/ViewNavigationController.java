@@ -92,6 +92,13 @@ final class ViewNavigationController {
          */
         boolean projectActionsAllowed();
 
+        /**
+         * @return the window's notification sink, which the {@link MixerView}
+         *         built here warns through (a cue bus whose output pair the
+         *         device no longer has); never {@code null}
+         */
+        NotificationManager notifications();
+
         com.benesquivelmusic.daw.core.mastering.MasteringChain masteringChain();
 
         default com.benesquivelmusic.daw.core.audio.AudioFormat engineFormat() { return project().getFormat(); }
@@ -282,7 +289,7 @@ final class ViewNavigationController {
         // constructor's first refresh() already binds every strip through it,
         // so no standalone wiring is ever built for this view (fix round, N1).
         mixerView = new MixerView(host.project(), host.undoManager(), fxDispatcher,
-                host::trackControlWiring, host::projectActionsAllowed);
+                host::trackControlWiring, host::projectActionsAllowed, host.notifications());
         // Story 318 — subscribe the freshly built track / return / master strip
         // meters to the engine's tap bus. Done here (not only by the host)
         // because this controller owns the view's construction; the host

@@ -619,7 +619,8 @@ class AccessibleActionsWhileACloseWaitsEditNothingTest {
             gate = () -> !fixture.lifecycle().isProjectInstallationPending()
                     && !fixture.coordinator().isWindowInert();
             wiring = TrackControlWiring.standalone(project, fixture.save.dispatcher, null, engine, errors::add, gate);
-            mixerView = new MixerView(project, undo, fixture.save.dispatcher, () -> wiring, gate);
+            mixerView = new MixerView(project, undo, fixture.save.dispatcher, () -> wiring, gate,
+                    NotificationManager.noop());
             NotificationBar notifications = new NotificationBar();
             notifications.setAnimated(false);
             VBox trackList = new VBox(new Label("TRACKS"));

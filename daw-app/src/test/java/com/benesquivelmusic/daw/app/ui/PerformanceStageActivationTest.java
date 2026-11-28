@@ -194,6 +194,7 @@ final class PerformanceStageActivationTest {
         }
         @Override public UndoManager undoManager() { return new UndoManager(); }
         @Override public boolean projectActionsAllowed() { return true; }
+        @Override public NotificationManager notifications() { return NotificationManager.noop(); }
         @Override public void onEditorTrim() { }
         @Override public void onEditorFadeIn() { }
         @Override public void onEditorFadeOut() { }

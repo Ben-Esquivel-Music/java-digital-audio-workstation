@@ -2,24 +2,57 @@ package com.benesquivelmusic.daw.app.ui.dialogs;
 
 import javafx.scene.Node;
 import javafx.scene.control.Button;
+import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
+import javafx.scene.control.DialogPane;
 
+import java.util.List;
 import java.util.Objects;
 
 /**
- * Construction helpers for content-owned {@link DawgDialog} hosts.
+ * JavaFX's closing rule, and construction helpers for content-owned
+ * {@link DawgDialog} hosts.
  *
- * <p>JavaFX refuses to close a {@code Dialog<Void>} whose result is
- * {@code null} unless its pane contains a cancel-data button. A host whose
- * content owns the visible footer therefore carries one hidden
- * {@link ButtonType#CANCEL}: it is lifecycle plumbing for Esc, the window
- * close request, the header close glyph, and programmatic {@code close()}.
- * It is never another visible action.</p>
+ * <p>JavaFX refuses to close a dialog without an answer (Escape, the
+ * window's close box, {@code close()} while the result is {@code null})
+ * unless {@link #isDismissible(DialogPane)} holds. A host whose content owns
+ * the visible footer therefore carries one hidden {@link ButtonType#CANCEL}:
+ * it is lifecycle plumbing for the window close request, the header close
+ * glyph, and programmatic {@code close()}. It is never another visible
+ * action. A keyboard Escape does not reach such a dialog: the hidden button's
+ * scene accelerator takes the key (future story 414). {@link DawgDialog}
+ * installs the button itself, when it shows, on a dialog that would
+ * otherwise trap the person.</p>
  */
 public final class DialogDismissibility {
 
     private DialogDismissibility() {
         // utility class
+    }
+
+    /**
+     * Whether JavaFX lets the dialog of {@code pane} close without an answer
+     * (its {@code FXDialog.requestPermissionToClose}): the pane has exactly
+     * one button, or a button whose data is a cancel button
+     * ({@link ButtonBar.ButtonData#isCancelButton()}: {@code CANCEL_CLOSE},
+     * which {@link ButtonType#CANCEL} and {@link ButtonType#CLOSE} carry, or
+     * {@code NO}).
+     *
+     * @param pane the dialog's pane; must not be {@code null}
+     * @return whether JavaFX grants a close without an answer: the window's close box,
+     *         {@code close()}, and Escape when no hidden cancel button takes the key first
+     */
+    public static boolean isDismissible(DialogPane pane) {
+        List<ButtonType> buttons = Objects.requireNonNull(pane, "pane must not be null").getButtonTypes();
+        if (buttons.size() == 1) {
+            return true;
+        }
+        for (ButtonType button : buttons) {
+            if (button != null && button.getButtonData() != null && button.getButtonData().isCancelButton()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

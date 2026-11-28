@@ -69,9 +69,10 @@ public final class TrackBudgetUiBinding implements Flow.Subscriber<TrackPerforma
     private final AtomicReference<Flow.Subscription> subscription = new AtomicReference<>();
 
     /**
-     * Creates a binding with production defaults (no notifications, no
-     * UI callback, system clock, direct executor). Useful for tests
-     * that only assert the degraded set transitions.
+     * Creates a binding that sends its warnings to {@code notifications},
+     * names a track by its id, has no UI callback, reads the system clock
+     * and delivers on the calling thread. Useful for tests that only assert
+     * the degraded set transitions.
      *
      * @param notifications the notification sink (must not be {@code null})
      */

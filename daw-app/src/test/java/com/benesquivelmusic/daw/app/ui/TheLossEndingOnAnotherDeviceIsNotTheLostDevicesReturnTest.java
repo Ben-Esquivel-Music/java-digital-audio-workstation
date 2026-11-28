@@ -29,7 +29,7 @@ import static org.assertj.core.api.Assertions.within;
  * rung it yields — ends the loss (the state settles to IDLE, Record is
  * available again, the armed set is kept) but is not the lost device's
  * return: nothing is seeked to the rescued take's anchor, and the INFO says
- * which device the audio is on now and that the lost one did not return. A
+ * which device the audio is on now and that it is not the lost one. A
  * device that matches by friendly name alone — the predicate's documented
  * fallback — is the return, with the seek and the "reconnected" INFO.
  * Drives the controller's engine-state seam directly, without the bridge,
@@ -59,7 +59,7 @@ class TheLossEndingOnAnotherDeviceIsNotTheLostDevicesReturnTest {
     }
 
     @Test
-    void anotherDeviceEndsTheLossWithoutASeekAndSaysTheLostDeviceDidNotReturn() throws Exception {
+    void anotherDeviceEndsTheLossWithoutASeekAndSaysTheAudioIsNotOnTheLostDevice() throws Exception {
         assertThat(DefaultAudioEngineController.sameDevice(lost, other)).as("premise: not the lost device").isFalse();
         double parked = loseTheDeviceAndParkThePlayheadOffTheAnchor();
         int before = fixture.shownCount();
@@ -74,8 +74,8 @@ class TheLossEndingOnAnotherDeviceIsNotTheLostDevicesReturnTest {
         assertThat(fixture.entriesSince(before))
                 .extracting(NotificationEntry::level, NotificationEntry::message)
                 .containsExactly(tuple(NotificationLevel.INFO,
-                        "Audio is now on " + other.name() + "; " + lost.name()
-                                + " did not return. Tracks are still armed; press Record to continue."));
+                        "Audio is now on " + other.name() + ", not on " + lost.name()
+                                + ". Tracks are still armed; press Record to continue."));
         assertThat(onFx(() -> fixture.coordinator().recordAvailableProperty().get())).isTrue();
         assertThat(onFx(() -> fixture.guitar().isArmed())).as("the armed set is kept").isTrue();
         assertThat(onFx(() -> fixture.transportStatus().getText())).isNotEqualTo("Device lost");

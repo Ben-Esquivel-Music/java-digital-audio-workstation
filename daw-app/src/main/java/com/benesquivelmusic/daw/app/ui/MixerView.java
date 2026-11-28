@@ -138,6 +138,9 @@ import com.benesquivelmusic.daw.app.ui.theme.HardcodedColorAllowed;
 public final class MixerView extends VBox implements Dockable {
 
     private static final Logger LOG = Logger.getLogger(MixerView.class.getName());
+    /** The shorter constructors' sink: a view no window hosts writes its warnings to the log. */
+    private static final NotificationManager LOG_ONLY_NOTIFICATIONS =
+            message -> LOG.warning(Objects.requireNonNull(message, "message must not be null"));
     /**
      * Story 215 — guard so the "no driver-reported output channels yet,
      * falling back to legacy 0..31 cue-bus pair range" message logs at
@@ -253,26 +256,27 @@ public final class MixerView extends VBox implements Dockable {
      * Story 215 — cue-bus IDs whose persisted {@code hardwareOutputIndex}
      * is no longer present in the live driver. Recomputed from scratch by
      * {@link #validateCueBusesAgainstDevice(NotificationManager)} and
-     * consulted by {@link #buildCueBusStrip(CueBus, int)} to render the
-     * affected strips with a warning banner while keeping the remove
-     * button interactive so the user can still delete or reconfigure.
+     * consulted by {@link #buildCueBusStrip(CueBus, int)}, which greys the
+     * affected strips, disables their master fader and installs a tooltip
+     * that says why, while keeping the remove button interactive so the user
+     * can still delete or reconfigure.
      */
     private final Set<UUID> disabledCueBusIds = new HashSet<>();
     /**
      * Story 215 — bus IDs for which a stale-output notification has
      * already been emitted. Prevents spamming the same warning on every
      * {@link #refresh()} while still re-notifying when a <em>new</em>
-     * bus becomes stale (e.g. after a device change).
+     * bus becomes stale (e.g. after a device change), or a bus that became
+     * valid becomes stale again.
      */
     private final Set<UUID> notifiedStaleCueBusIds = new HashSet<>();
     /**
-     * Story 215 — optional notification manager wired from the outside.
-     * Used by {@link #refresh()} to invoke
-     * {@link #validateCueBusesAgainstDevice(NotificationManager)}
-     * automatically so that stale cue buses are surfaced on every
-     * refresh (project load, device change, etc.).
+     * Where {@link #refresh()} sends the stale cue-bus warning of
+     * {@link #validateCueBusesAgainstDevice(NotificationManager)}: the
+     * window's sink for a hosted view, a log-only one for the shorter
+     * constructors.
      */
-    private NotificationManager notificationManager;
+    private final NotificationManager notifications;
     /**
      * Story 322 — the live {@link MixerChannel} behind each track strip built
      * by the last {@link #refresh()}, keyed by channel id (= the track's
@@ -482,7 +486,8 @@ public final class MixerView extends VBox implements Dockable {
      * Creates a new mixer view bound to the given project, with undo support
      * and an explicit FX-thread marshalling seam (story 289). The view binds
      * its strips through a standalone wiring it builds for itself (the
-     * pure-unit fallback) until {@link #setTrackControlWiring(Supplier)}.
+     * pure-unit fallback) until {@link #setTrackControlWiring(Supplier)}, and
+     * writes its cue-bus warning to the log, for no window shows it.
      *
      * @param project      the DAW project to visualize
      * @param undoManager  the undo manager for insert effect operations (may be {@code null})
@@ -490,7 +495,7 @@ public final class MixerView extends VBox implements Dockable {
      *                     the {@link FxDispatcher#getDefault() app-scoped default}
      */
     public MixerView(DawProject project, UndoManager undoManager, FxDispatcher fxDispatcher) {
-        this(project, undoManager, fxDispatcher, null, () -> true);
+        this(project, undoManager, fxDispatcher, null, () -> true, LOG_ONLY_NOTIFICATIONS);
     }
 
     /**
@@ -525,12 +530,18 @@ public final class MixerView extends VBox implements Dockable {
      *                           those of pointer-only handlers, whose input events
      *                           the window's fence consumes — are refused (PR #989
      *                           review 5711460812); must not be {@code null}
+     * @param notifications      the window's notification sink, which every
+     *                           {@link #refresh()} warns through when a cue bus's
+     *                           output pair is not on the device; must not be
+     *                           {@code null}
      */
     public MixerView(DawProject project, UndoManager undoManager, FxDispatcher fxDispatcher,
-                     Supplier<TrackControlWiring> trackControlWiring, BooleanSupplier projectActionsAllowed) {
+                     Supplier<TrackControlWiring> trackControlWiring, BooleanSupplier projectActionsAllowed,
+                     NotificationManager notifications) {
         this.project = Objects.requireNonNull(project, "project must not be null");
         this.projectActionsAllowed = Objects.requireNonNull(
                 projectActionsAllowed, "projectActionsAllowed must not be null");
+        this.notifications = Objects.requireNonNull(notifications, "notifications must not be null");
         this.undoManager = undoManager;
         // May be null in a pure-unit context; postFx() / InsertEffectRack fall
         // back to the static seam, preserving today's behaviour byte-for-byte.
@@ -1455,18 +1466,6 @@ public final class MixerView extends VBox implements Dockable {
     }
 
     /**
-     * Story 215 — wires the notification manager used by
-     * {@link #validateCueBusesAgainstDevice(NotificationManager)} when it
-     * is called automatically during {@link #refresh()}.
-     *
-     * @param manager the notification manager; may be {@code null} to
-     *                disable automatic cue-bus validation during refresh
-     */
-    public void setNotificationManager(NotificationManager manager) {
-        this.notificationManager = manager;
-    }
-
-    /**
      * Rebuilds the channel strips from the current project tracks and return
      * buses.
      *
@@ -1589,9 +1588,7 @@ public final class MixerView extends VBox implements Dockable {
         CueBusManager cueManager = project.getCueBusManager();
         // Story 215 — recompute the disabled-bus set before building
         // strips so buildCueBusStrip sees the current state.
-        if (notificationManager != null) {
-            validateCueBusesAgainstDevice(notificationManager);
-        }
+        validateCueBusesAgainstDevice(notifications);
         // Prune cueBusPreMuteGain entries for buses that no longer exist
         // (e.g. removed between refreshes or after a project reload).
         Set<UUID> liveBusIds = cueManager.getCueBuses().stream()
@@ -2987,7 +2984,8 @@ public final class MixerView extends VBox implements Dockable {
      * {@link CueBus#hardwareOutputIndex()} exceeds the device's pair
      * count are added to {@link #disabledCueBusIds} (so their strips
      * render greyed out with an explanatory tooltip) and a single
-     * combined warning is emitted via {@code notifier}.
+     * combined warning is emitted via {@code notifier}. When the driver
+     * reports no output channels, no bus is disabled and nothing is sent.
      *
      * <p>One call to this method emits at most one notification — the
      * intent is to surface the problem when a project is loaded onto a
@@ -2999,24 +2997,19 @@ public final class MixerView extends VBox implements Dockable {
      */
     public int validateCueBusesAgainstDevice(NotificationManager notifier) {
         Objects.requireNonNull(notifier, "notifier must not be null");
-        List<AudioChannelInfo> live = outputChannelInfoSupplier.get();
-        if (live == null || live.isEmpty()) {
-            // No driver info yet — nothing to validate against. We do not
-            // disable any buses on an empty channel list because that would
-            // wrongly disable everything before the device finishes opening.
-            return 0;
-        }
-        int pairCount = live.size() / 2;
-
         // Recompute from scratch so that buses whose pair came back
         // into range (e.g. user switched to a device with more outputs,
         // or reconfigured the bus) are re-enabled.
         disabledCueBusIds.clear();
-        // Prune notified-set: IDs no longer stale should be eligible for
-        // re-notification if they become stale again later.
-        notifiedStaleCueBusIds.retainAll(
-                project.getCueBusManager().getCueBuses().stream()
-                        .map(CueBus::id).collect(Collectors.toSet()));
+        List<AudioChannelInfo> live = outputChannelInfoSupplier.get();
+        if (live == null || live.isEmpty()) {
+            // No device open, or a backend that reports no channel list:
+            // nothing to judge a bus by, so every strip draws normally. The
+            // buses already warned stay warned, so a device that reopens
+            // with the same outputs does not repeat the warning.
+            return 0;
+        }
+        int pairCount = live.size() / 2;
 
         List<CueBus> newlyStale = new ArrayList<>();
         for (CueBus bus : project.getCueBusManager().getCueBuses()) {
@@ -3027,6 +3020,9 @@ public final class MixerView extends VBox implements Dockable {
                 }
             }
         }
+        // A bus that is no longer stale under this device warns again if it
+        // becomes stale later.
+        notifiedStaleCueBusIds.retainAll(disabledCueBusIds);
         if (newlyStale.isEmpty()) {
             return 0;
         }

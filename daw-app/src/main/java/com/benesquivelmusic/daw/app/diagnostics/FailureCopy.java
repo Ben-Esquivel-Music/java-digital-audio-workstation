@@ -180,7 +180,8 @@ public final class FailureCopy {
      *   <li>FATAL and an {@link OutOfMemoryError}: {@code failure.fatal.memory}, no reason;</li>
      *   <li>FATAL: {@code failure.fatal};</li>
      *   <li>{@code plugin.dispose} with its plugin declared: {@code failure.plugin.dispose};</li>
-     *   <li>{@code ui.handler} with a declared subject: {@code failure.ui.named} (story 339 declares it);</li>
+     *   <li>{@code ui.handler} with a declared subject: {@code failure.ui.named} (a command the command palette runs,
+     *       {@link DeclaredSubject#paletteCommand});</li>
      *   <li>{@code ui.handler}: {@code failure.ui};</li>
      *   <li>any other category with a declared subject: {@code failure.task}, the subject as the task.
      *       Story 337's categories do not reach this table: the audio categories have their own copy

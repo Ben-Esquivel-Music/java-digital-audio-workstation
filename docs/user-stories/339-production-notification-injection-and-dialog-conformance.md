@@ -74,3 +74,170 @@ Finally, the story-313 bug class — the zero-button `DawgDialog<Void>` host —
 - **The controller's device messages this story's Motivation quotes have changed**: the removal reads "Audio device disconnected — playback stopped" (ruling E67); "Audio device reconnected but reopen failed: …" is now "`<name>` was reconnected but could not be reopened: `<reason>`. Choose Reconnect, or choose another device in Audio Settings.", with one of four fixed reasons and the engine's message in the log only (rulings E112 and E129); and a stall and a failed reset reopen have notices of their own, with Reconnect (rulings E4 and E113).
 - **The per-track warning that story 337 handed to this story is done.** An input that stops delivering, or never delivers, is warned "Track 'T': input from 'D' stopped delivering audio at m:ss.s into the take; the track records silence from there." or "… delivered no audio; the track records silence."; `CaptureFlushService.flagUnavailable`'s routing-mismatch sentence is now used only for a route that is too narrow (rulings E14 and E54). The warning sink's visibility stays this story's, apart from one change in PR #994's second review of story 338: a warning the capture thread gives once its take has stopped recording or counting in, from its final sweep and its seal, is no longer dropped but held for the take's report and shown on the notification bar after it, or kept in the Notifications history only after an error report or a device loss that ended the take, so the note from story 337 above on what that sink shows no longer holds for those warnings (story 338, rulings E284 and E299).
 - **Notices that still put an engine message or the placeholder device name in front of the person** are listed in future story [471](future/471-no-notice-shows-an-engine-message-a-class-name-or-the-placeholder-device.md); this story's rule that messages name the device and never a bare exception class covers them.
+
+## Resolution
+
+**What the owner can now do, and how to check it by hand** (owner-only: each starts the application; 1 to 3 need ASIO):
+1. Engine notices come at a level that fits, with an action (R1). Play through the interface and unplug it: an ERROR
+   "<Interface> stopped responding — audio stopped. Check that it is connected and powered, then choose Reconnect."
+   with Reconnect (a driver that reports the unplug as a reset gives "<Interface> asked to be reset and could not be
+   reopened — audio stopped. …", also with Reconnect). Plug it in, choose Reconnect: a SUCCESS "<Interface> is
+   responding again. Press Play to continue." (The removal and return notices need device reports: Known limits.)
+2. A repeat is held back (R3, R4). Change the buffer size in the ASIO driver's control panel and close it, three times,
+   the second within 30 s of the first and the third over 30 s after the first: "Audio engine reconfigured" shows once,
+   the second only in the log, the third as "Audio engine reconfigured. It has happened 3 times since HH:MM:SS." Another
+   notice in between restarts the count.
+3. Cue buses are checked (R8 to R10). With the Mixer open, apply an ASIO device that lacks a cue bus's output pair: one
+   WARNING "Cue bus '<name>' was on output pair N; current device has M pairs — bus disabled", the strip greyed, its
+   master fader disabled, a tooltip saying why. Apply a device that has the pair: the strip is normal and its output
+   picker lists that device's pairs. Apply the smaller device again: the warning comes back.
+4. Settings no longer wipes the shortcuts. To store a conflict as an upgrade can, close the application and, with Toggle
+   Loop Record on its default Shift+L, add the string value `keybinding./T/O/G/G/L/E_/P/O/S/T_/R/O/L/L` = `/Shift+/L`
+   under `HKEY_CURRENT_USER\Software\JavaSoft\Prefs\com\benesquivelmusic\daw\app\ui\keybindings` (the registry form
+   of `keybinding.TOGGLE_POST_ROLL=Shift+L`). Change another setting and Apply: it applies, no shortcut changes, and
+   both rows turn red, Toggle Post-Roll's with "Shift+L is already assigned to Toggle Loop Record. Change or clear one
+   of the two shortcuts." A profile import (General > Reset & profiles > Settings profile…) ends with "N settings were
+   read from the file, but not all could be applied. Close this sheet: the settings marked in red say why." Clear one
+   of the two shortcuts and Apply: the set is written.
+5. A command-palette command that fails gives "“<Command>” stopped because of an internal error: <reason>. Check
+   whether it took effect." and is not added to Recent (no command fails on purpose; a test covers it).
+6. Every dialog can be closed. The Render Queue's saved-jobs prompt (no Escape, no close box; all three buttons deleted
+   the list its text said two kept) is a notice with OK. No window adds a job yet, so write the file
+   `%USERPROFILE%\.daw\render-queue.json` as `{"version": 1, "jobs": [{"jobId": "a", "phase": "QUEUED"}]}`, start,
+   and choose File > Render Queue…: "Found 1 job(s) from previous session", "These jobs could not be resumed: a job's
+   render settings are not saved with the queue. They have been removed from the list." Escape, Enter and the close
+   box close it; the file is gone.
+
+**What was built.**
+- *Notifications.* `NotificationBarSink` (new) is the window's one `NotificationManager`: `MainController` builds it
+  once (`windowNotifications`) and passes it by constructor to `DefaultAudioEngineController`, `ClockStatusIndicator`,
+  `TrackBudgetUiBinding` and both `MixerView` constructions (`ViewNavigationController.Host.notifications()`). It
+  posts each notice to the FX thread, reads the bar there, shows the level and action it is given and holds repeats
+  back (R3, R4). `NotificationManager` gained three defaults (`notify` with a level, with a level and an action, and
+  `notifyWithAudioSettings`). The controller's notices follow R1, R2, R6 and R16a. The two-argument
+  `MainController.applyStartupAudioSettings`, which dropped every message, is deleted. `RecordCoordinator` logs the
+  capture warnings it dropped (R11), and its `lossEndedOnAnotherDeviceMessage` follows R16b.
+- *Mixer.* `MixerView`'s hosted constructor takes the sink and `setNotificationManager` is gone; the shorter,
+  test-only constructors pass a log-only sink. `refresh()` always runs `validateCueBusesAgainstDevice` (R9, R10), and
+  `MainController`'s post-reconfigure callback refreshes the mixer (R8).
+- *Shortcuts.* `KeyBindingManager.replaceAllBindings` and its record `BindingConflict` check the whole set and write
+  nothing on a conflict; `SettingsDialog.applyKeyBindings` rejects both rows of each pair (bundle key
+  `settings.reject.keybinding.conflict`); `SettingsProfileSheet` shows `settings.profile.importedNotAllApplied`.
+- *Palette.* `DeclaredSubject.paletteCommand` and `runGuarded`, on which `guard` is built; `CommandPaletteView`'s
+  `executeSelected` reports once through the funnel and drops its WARNING (story 336's limit "Palette double logging").
+- *Dialogs.* `DialogDismissibility.isDismissible` (JavaFX's closing rule); `DawgDialog` adds a hidden Cancel when it
+  shows if that rule says no, and logs a WARNING naming the dialog; `SavedRenderQueuePrompt` (new) and
+  `MainController.clearSavedRenderJobsAndSaySo` replace `promptResumeRetryClear` (R14).
+- *Tests.* Gates: the source scans `NoNoopNotificationManagerInProductionTest` and `EveryRawDialogCanBeClosedTest`
+  (`CLOSES_UNSEEN` empty), and a button-less `DawgDialog<Void>` in `DialogDismissibilityTest`. New:
+  `NotificationBarSinkTest`, `DeviceLossNoticeReachesTheBarTest`, `KeyBindingConflictOnApplyTest` (tagged slow),
+  `ProfileImportOverAStoredShortcutConflictTest`, `SavedRenderQueuePromptTest`; cases added to `KeyBindingManagerTest`,
+  `DefaultAudioEngineControllerTest`, `MixerViewCueBusOutputPickerTest`; `CommandPaletteFailureIsVisibleTest` rewritten.
+
+**What differs from the story text.**
+- The lead goal had landed with stories 327 and 338; this story put one class in place of `MainController`'s two
+  ad-hoc sinks and gave it levels, actions and the repeat rule. The sequencing goal is moot: story 338 landed first.
+- Gate 1 does not fail CI on a zero-button `DawgDialog` host: the base class makes it closable when it shows; raw
+  dialogs, story 333's close prompts among them, are held by a source scan, and no new test drives those prompts.
+  "Fails under mutation" is met by fixture checks inside both scan tests.
+- The conflict that can occur is a stored one, as a row refuses a conflicting key when it is typed. Nothing is written
+  on a conflict, so nothing is restored; the rows show the dialog's own sentence, not `KeyBindingManager`'s.
+- Rate limiting follows R3 and R4, not one toast per 30 s per fingerprint with every repeat in the history. The goal
+  "messages name the device/bus/setting" stays with future story 471. The cue check needs a channel list (ASIO only).
+- Beyond the story: the render-queue prompt is replaced (the one dialog that could not be closed, its text false); the
+  coordinator's "did not return" sentence is corrected (R16b); the profile sheet no longer says "imported and applied"
+  over a rejected setting; the capture warnings the coordinator dropped go to the log (story 337's note).
+
+**Rulings** (studio engineer; R12 withdrawn, replaced by R14). R1, with the ruling's numbers (13 is the reset's
+failed reopen; "Audio Settings" is the Open Audio Settings action; texts unchanged but 7 and 12; no Restart on a loss):
+
+| Level, action | Notices |
+|---|---|
+| ERROR, Audio Settings | 1 output not started; 2 config not applied; 3 disconnected; 11 reconfig failed; 16 refused |
+| ERROR, Reconnect | 4 stopped responding; 6 back, not reopened; 8 Reconnect not started; 10, 13 not reopened |
+| WARNING, Audio Settings | 5 another device arrived; 14 driver moved to N kHz, SRC inserted; 17 backend fallback |
+| WARNING, no action | 18 PortAudio unavailable; clock unlocked; track CPU budget; cue bus (R7) |
+| SUCCESS, no action | 7 lost device returned (R6); 9 responding again |
+| INFO, no action | 15 audio engine reconfigured; clock locked again |
+
+- R2: "Reconfiguring audio engine…" is a log line at INFO, never a notice or a history entry.
+- R3: a repeat is held back only while it is the bar's last notice (any producer) and under 30 s old; an ERROR never.
+- R4: a held-back repeat goes to the log, not the history; the re-show counts every occurrence since its first showing.
+- R5: a flapping interface or clock shows every change; repeated driver resets show one notice, then the count.
+- R6: a return with nothing rescued: "<Device> reconnected. Press Play to continue." (SUCCESS); after a rescue the
+  controller says nothing and the coordinator's "<Device> reconnected. Tracks are still armed; press Record to
+  continue." stands.
+- R7: the cue-bus warning and its tooltip stay, at WARNING with no action.
+- R8: the cue check runs again on the post-reconfigure refresh.
+- R9: with no device open or no channel list, no bus is disabled, and the buses already warned stay warned.
+- R10: no warning without a channel list, no startup mechanism; a bus valid again and then stale warns again.
+- R11: a capture warning of a retired coordinator or of an abandoned or cancelled start goes to the log at WARNING,
+  naming the track and the take directory (as built: see Known limits).
+- R13: a notice raised before the bar exists is logged only, as long as no notice the person sees today is lost.
+- R14: the saved render list is deleted before its notice shows (check 6); one OK.
+- R15: a return before the loss's FX turn may give the controller's and the coordinator's sentence: a Known limit.
+- R16a: no rescue, other device: "Audio is now on <current>; <lost> could not be reopened. …" (WARNING, Audio Settings).
+- R16b: a rescue, other device: "Audio is now on <current>, not on <lost>. Tracks are still armed; …" (INFO).
+- Manager: one sink class for the window, passed by constructor, with no setter and no default.
+- Manager: the repeat rule is keyed on what the bar last showed, not on a window per text.
+- Manager: `MixerView`'s shorter constructors write the cue-bus warning to the log instead of dropping it.
+- Manager: `DawgDialog` repairs an unclosable dialog when it shows, with a WARNING, instead of a test failing on it.
+- Manager: a raw dialog that sets its own buttons, or starts with none, names a cancel-capable one; no allowlist entry.
+- Manager: a stored conflict rejects both rows and blocks only the shortcut write; the rest of the Apply runs.
+
+**Known limits.**
+- *Notifications.* Escape does not reach a dialog whose Cancel is hidden (future story 414); notices that show an engine
+  message or do not name the device remain (471); notices 3, 5, 6 and 7 wait for device reports (461); until then an
+  unplug whose reset reopens on another backend's default output shows only "Audio engine reconfigured", with the audio
+  on that output (461). A notice raised before the bar exists is logged only; of two notices within milliseconds the
+  first shows briefly; the history can fill up while an interface or a clock flaps (R5, R13). An ERROR with Reconnect
+  fades after the 5 s of any notice; the Engine cell keeps the loss and offers Reconnect. The CPU budget notice keeps
+  its own 30 s throttle, dropping repeats uncounted; direct bar notices are not held back. A held-back repeat that never
+  comes back is in the log only; a repeat the person causes within 30 s (a second Apply that falls back again) gets no
+  notice; the clock's "lost and locked again" with the same count is held back too. Capture warnings get no levels and
+  no rate limit; a dropped one's log line names its take directory when it is known, and its track only if the warning's
+  text does. A device back before the loss's FX turn ran gives "… Press Play to continue." beside "… press Record to
+  continue." (R15); the take is rescued as usual. The take-rescued query is read on the device-event thread at the
+  return. `RecordCoordinator.onLostDeviceReturned` still logs that the lost device "did not return" in R16b's case. Only
+  source-text pins (`FailureSpineWiringSourceTest`, `ExitWiringSourceTest`) show `MainController` passes the sink.
+- *Mixer.* Every backend but ASIO reports no output channel list, so a stranded cue bus is not flagged there; the check
+  trusts the list and judges "no device" by it; a device that opens after the mixer is built, with no refresh after it,
+  is checked at the next refresh (R10). No cue bus carries audio to hardware yet (story 135): the check flags the
+  routing only. The post-reconfigure refresh rebuilds every strip, cutting off a fader drag or an open mixer menu.
+- *Shortcuts.* While a stored conflict stands, OK does not close Settings (Cancel does), every Apply opens the
+  shortcuts page, and an edit of another shortcut is not applied; with three actions on one key a row names one other.
+- A stored conflict is not resolved when shortcuts load, its key runs only one of the two actions, and the first-run
+  wizard's Finish says nothing of it (future story 493).
+- A profile import that permutes the current bindings is reverted row by row and still says "imported and applied".
+- *Dialogs.* A repaired `DawgDialog` hands `ButtonType.CANCEL` to its result converter (with a typed result and no
+  converter the caller gets a `ClassCastException`) and loses hand-set default and cancel flags; none reaches it yet.
+  The scan reads source text: it misses a button list built in another member or file, passes a cancel name not in the
+  list, and flags a one-button list a site sets itself (its class comment lists the rest). No test presses Escape on the
+  unsaved-changes prompt or the "Project Taken Over" dialog, only their close box; the recording confirmation is driven
+  by Enter, Escape and the close box. A failed delete of the saved render list is logged; the notice still shows (R14).
+
+## Verification
+
+On this Windows machine, unpiped, one process at a time, after the last code change:
+- Run A: `mvn -B -o -pl daw-app -am test -DskipNativeBuild=true -Dsurefire.failIfNoSpecifiedTests=false
+  -Dtest=<66 classes>`, the 26 test classes the story adds or changes and 40 unchanged neighbours of the touched
+  classes. Exit 0, BUILD SUCCESS, 02:40 min, finished 2026-11-27 22:07:25: daw-app 809 tests in 66 classes,
+  0 failures, 0 errors, 0 skipped; no other module had a matching class.
+- Run B (the story changes `RecordCoordinator.java`, `TransportController.java` and daw-core's recording package,
+  which `CONTRIBUTING.md` lists): the same command over the 11 slow classes the project's `git grep` lists for a
+  Windows-only path. Exit 0, BUILD SUCCESS, 01:10 min, finished 22:08:55: daw-sdk 21 tests (2 skipped, the
+  `AsioFormatChangeShimTest` cases that need `asioshim.dll`), daw-core 176 (10 skipped), daw-app 39; 0 failures and
+  0 errors in each.
+- Times: the new test classes took 0.004 to 0.824 s in Run A; `KeyBindingConflictOnApplyTest` took 0.51 s there and
+  2.64 s in a check run at 22:03, so it carries `@Tag("slow")`. No new class comes near 5 s.
+
+Not run: a local full run, as the story changes no pom, CMake, surefire setup or shared test helper and CI runs the
+suite; a WSL run, as no new or changed test branches on the OS; an owner-only test: nothing started the application,
+used an ASIO driver or device, or rewrote a golden (the ASIO integration tests skipped without `asioshim.dll`).
+
+Not verified: whether SRC is really inserted when "Driver moved to <N>kHz — SRC inserted at device boundary." says so;
+whether a Settings Apply while the device is lost works, which the Open Audio Settings of notices 3 and 5 relies on;
+what a real driver does at an unplug (a stalled callback or a reset request) and at the device's return.
+
+Left for the owner: the one commit; the push and the CI run on the PR (`ci.yml` on `ubuntu-latest`; the
+windows-asioshim lane skips without its secret); the by-hand checks 1 to 6 above.

@@ -42,11 +42,12 @@ import java.util.logging.Logger;
  * that throws is logged and the other still runs, and so does whatever the
  * bridge hands the change to after them.
  *
- * <p>It also answers, on the FX thread, whether the loss rescued a take
- * ({@link #takeRescued()}): the engine controller reads it when the person
- * chooses Reconnect (amendment A13).</p>
+ * <p>It also answers whether the loss rescued a take ({@link #takeRescued()}):
+ * the engine controller reads it on the FX thread when the person chooses
+ * Reconnect (amendment A13), and on the device-event thread when the lost
+ * device returns.</p>
  *
- * <p>FX thread.</p>
+ * <p>FX thread, except {@link #takeRescued()}.</p>
  */
 final class DeviceLossReactions implements Consumer<EngineStateChange> {
 
@@ -109,7 +110,8 @@ final class DeviceLossReactions implements Consumer<EngineStateChange> {
      * Whether the current transport's record coordinator holds a take the
      * loss rescued: it is DEVICE_LOST, which only a take that was recording
      * enters. A loss during a count-in or a take's preparation rescued
-     * nothing. FX thread; never blocks.
+     * nothing. Read on the FX thread for a Reconnect and on the device-event
+     * thread at the lost device's return; never blocks.
      *
      * @return whether a rescued take is waiting
      */

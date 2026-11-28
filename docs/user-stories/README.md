@@ -434,6 +434,7 @@ Operationalises [`INTERACTION_COMPLETENESS_DESIGN_BOOK.md`](../design/INTERACTIO
 | 345 | [Menu Truth and Export Reachability](345-menu-truth-and-export-reachability.md) | 🟡 Medium | Interaction |
 | 346 | [MIDI Clip Editing Parity in the Arrangement](346-midi-clip-editing-parity.md) | 🟡 Medium | Interaction |
 | 347 | [Render Economy and Motion Conformance](347-render-economy-and-motion-conformance.md) | 🟡 Medium | Interaction |
+| 493 | [A Stored Shortcut Conflict Is Resolved When Shortcuts Load](future/493-a-stored-shortcut-conflict-is-resolved-when-shortcuts-load.md) | 🟡 Medium | Interaction |
 
 ## Code Quality & Refactoring
 

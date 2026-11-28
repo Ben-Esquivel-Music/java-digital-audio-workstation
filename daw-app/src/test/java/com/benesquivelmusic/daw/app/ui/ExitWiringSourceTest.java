@@ -320,13 +320,13 @@ class ExitWiringSourceTest {
                 .doesNotContain("autosaveCaptureAllowed").doesNotContain("() -> true");
         assertThat(body(main, "private void handleProjectRebuild()"))
                 .contains("new MixerView(project, undoManager, dispatcher(), this::trackControlWiring,"
-                        + " this::projectActionsAllowed)");
+                        + " this::projectActionsAllowed, windowNotifications)");
         assertThat(body(main, "private void createViewNavigationController()"))
                 .as("the navigation host hands the MixerView it builds the same gate")
                 .contains("@Override public boolean projectActionsAllowed() {"
                         + " return MainController.this.projectActionsAllowed(); }");
         assertThat(flat(code(UI.resolve("ViewNavigationController.java"))))
-                .contains("host::trackControlWiring, host::projectActionsAllowed)");
+                .contains("host::trackControlWiring, host::projectActionsAllowed, host.notifications())");
         assertThat(body(main, "private void createTrackStripController()")).contains("this::projectActionsAllowed);");
         assertThat(body(main, "private void createTempoEditController()")).contains("this::projectActionsAllowed);");
         assertThat(body(main, "private void createTransportController()"))

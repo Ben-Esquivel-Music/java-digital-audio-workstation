@@ -1046,17 +1046,19 @@ final class RecordCoordinator {
     /**
      * The INFO shown when the loss ends with a stream open on a device that
      * is not the lost one (story 327 fix round): the one the audio is on
-     * now, that the lost device did not return, and that the armed tracks
-     * are kept. Nothing is seeked: the playhead belongs to whatever opened
-     * that stream, not to the rescued take. A device with no name to show is
+     * now, that it is not the lost device, and that the armed tracks are
+     * kept. The words hold whether the lost device stayed away or returned
+     * and only its open failed, a fallback rung opening instead (ruling
+     * R16b). Nothing is seeked: the playhead belongs to whatever opened that
+     * stream, not to the rescued take. A device with no name to show is
      * "another audio device" when it carries the audio and "the lost device"
      * when it is the lost one, so the sentence never calls both "the audio
      * device" (ruling E130).
      */
     static String lossEndedOnAnotherDeviceMessage(DeviceId current, DeviceId lost) {
-        return "Audio is now on " + DeviceNames.shown(current).orElse("another audio device") + "; "
+        return "Audio is now on " + DeviceNames.shown(current).orElse("another audio device") + ", not on "
                 + DeviceNames.shown(lost).orElse("the lost device")
-                + " did not return. Tracks are still armed; press Record to continue.";
+                + ". Tracks are still armed; press Record to continue.";
     }
 
     /** The INFO of the lost device's return during a take (ruling E7; ruling E111 without a name). */
@@ -3139,10 +3141,12 @@ final class RecordCoordinator {
      * A warning of {@code start}'s capture thread, on the FX thread: shown while the take is being prepared,
      * counts in or records; from its Stop, an early seal's stop or a device loss on, while the take is being
      * written, held for the turn that publishes it, which gives it its place after the take's report
-     * ({@link #giveTheWarningsAfterTheStop}; story 338, ruling E284); nothing for a replaced project's take.
+     * ({@link #giveTheWarningsAfterTheStop}; story 338, ruling E284); for a replaced project's take, or a start
+     * that was abandoned or cancelled, the log only (story 339, ruling R11).
      */
     private void onCaptureWarning(PendingStart start, String message) {
         if (retired) {
+            logDroppedCaptureWarning(start.takeDirectory, message);
             return;
         }
         RecordState current = state.get();
@@ -3153,6 +3157,17 @@ final class RecordCoordinator {
             notificationBar.show(NotificationLevel.WARNING, message);
         } else if (start.pipeline != null && writingPipeline == start.pipeline) {
             warningsAfterTheStop.add(message);
+        } else {
+            logDroppedCaptureWarning(start.takeDirectory, message);
+        }
+    }
+
+    /** A capture warning no surface shows: written to the log, with the take's directory when it has one. */
+    private static void logDroppedCaptureWarning(Path takeDirectory, String message) {
+        if (takeDirectory == null) {
+            LOG.warning("Capture warning of a take that is not shown: " + message);
+        } else {
+            LOG.warning("Capture warning of the take in " + takeDirectory + ", not shown: " + message);
         }
     }
 
@@ -3161,8 +3176,8 @@ final class RecordCoordinator {
      * the notification bar after the take's report when {@code onTheBar}, which the caller passes when that
      * report is not an error and the take is no rescue, unless a device loss stopped the take during its count-in
      * ({@link #takeStoppedByALoss}; ruling E299), so neither the error nor the loss's notice and Reconnect leave
-     * the bar; otherwise kept in the Notifications history only. A retired controller's take gives none. FX
-     * thread, at the take's publication.
+     * the bar; otherwise kept in the Notifications history only. A retired controller's take gives none: its
+     * warnings go to the log only (story 339, ruling R11). FX thread, at the take's publication.
      */
     private void giveTheWarningsAfterTheStop(RecordingPipeline pipeline, boolean onTheBar) {
         boolean shown = onTheBar && takeStoppedByALoss != pipeline;
@@ -3174,6 +3189,12 @@ final class RecordCoordinator {
                 } else if (history != null) {
                     history.record(NotificationLevel.WARNING, message, Optional.empty(), Optional.empty());
                 }
+            }
+        } else {
+            // Held only while their take was the one being written, so only then is it known to be pipeline's.
+            Path takeDirectory = pipeline != null && writingPipeline == pipeline ? pipeline.getTakeDirectory() : null;
+            for (String message : warningsAfterTheStop) {
+                logDroppedCaptureWarning(takeDirectory, message);
             }
         }
         warningsAfterTheStop.clear();

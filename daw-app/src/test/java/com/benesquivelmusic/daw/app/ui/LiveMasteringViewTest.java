@@ -58,6 +58,7 @@ class LiveMasteringViewTest {
                                 case "engineFormat" -> fixture.engine.getFormat();
                                 case "meteringTapBus" -> fixture.engine.meteringTapBus();
                                 case "projectActionsAllowed" -> true;
+                                case "notifications" -> NotificationManager.noop();
                                 default -> null;
                             });
                     var root = new javafx.scene.layout.BorderPane(new Label("Arrangement"));

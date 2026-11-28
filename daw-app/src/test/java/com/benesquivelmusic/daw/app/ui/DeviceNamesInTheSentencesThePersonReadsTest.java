@@ -103,15 +103,15 @@ class DeviceNamesInTheSentencesThePersonReadsTest {
     @Test
     void theLossEndingOnAnotherDeviceNamesEachDeviceOrSaysWhichOneItIs() {
         DeviceId current = new DeviceId("ASIO", "Interface B");
-        String tail = " did not return. Tracks are still armed; press Record to continue.";
+        String tail = ". Tracks are still armed; press Record to continue.";
         assertThat(RecordCoordinator.lossEndedOnAnotherDeviceMessage(current, NAMED))
-                .isEqualTo("Audio is now on Interface B; Interface A" + tail);
+                .isEqualTo("Audio is now on Interface B, not on Interface A" + tail);
         assertThat(RecordCoordinator.lossEndedOnAnotherDeviceMessage(PLACEHOLDER, NAMED))
-                .isEqualTo("Audio is now on another audio device; Interface A" + tail);
+                .isEqualTo("Audio is now on another audio device, not on Interface A" + tail);
         assertThat(RecordCoordinator.lossEndedOnAnotherDeviceMessage(current, PLACEHOLDER))
-                .isEqualTo("Audio is now on Interface B; the lost device" + tail);
+                .isEqualTo("Audio is now on Interface B, not on the lost device" + tail);
         assertThat(RecordCoordinator.lossEndedOnAnotherDeviceMessage(PLACEHOLDER, PLACEHOLDER))
-                .isEqualTo("Audio is now on another audio device; the lost device" + tail);
+                .isEqualTo("Audio is now on another audio device, not on the lost device" + tail);
     }
 
     /**

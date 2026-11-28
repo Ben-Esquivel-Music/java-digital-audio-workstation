@@ -796,6 +796,123 @@ class DefaultAudioEngineControllerTest {
         }
     }
 
+    /** One notice as the window's sink receives it. */
+    private record LeveledNotice(NotificationLevel level, String message, Optional<String> actionLabel) {
+    }
+
+    /** A sink that keeps each notice with its level and action label. */
+    private static NotificationManager leveled(List<LeveledNotice> into) {
+        return new NotificationManager() {
+            @Override
+            public void notify(String message) {
+                notify(NotificationLevel.WARNING, message);
+            }
+
+            @Override
+            public void notify(NotificationLevel level, String message) {
+                into.add(new LeveledNotice(level, message, Optional.empty()));
+            }
+
+            @Override
+            public void notify(NotificationLevel level, String message, String actionLabel, Runnable action) {
+                into.add(new LeveledNotice(level, message, Optional.of(actionLabel)));
+            }
+
+            @Override
+            public void notifyWithAudioSettings(NotificationLevel level, String message) {
+                into.add(new LeveledNotice(level, message, Optional.of(NotificationBarSink.OPEN_AUDIO_SETTINGS)));
+            }
+        };
+    }
+
+    /** A loss, then the lost device's return; {@code rescued} is what the record state answers. */
+    private static List<LeveledNotice> loseAndReturn(String backendName, boolean rescued) throws InterruptedException {
+        AudioEngine engine = new AudioEngine(AudioFormat.CD_QUALITY);
+        List<LeveledNotice> notices = new java.util.concurrent.CopyOnWriteArrayList<>();
+        DefaultAudioEngineController controller = new DefaultAudioEngineController(engine, null, leveled(notices));
+        controller.setTakeRescuedQuery(() -> rescued);
+        SpyStreamingBackend backend = new SpyStreamingBackend(backendName);
+        DeviceId active = new DeviceId(backendName, "Interface A");
+        engine.setStreamingProvision(new StreamingProvision(backendName,
+                List.of(new BackendStreamRung(backend, active))));
+        engine.startAudioOutput();
+        try {
+            backend.simulateDeviceRemoved(active);
+            waitFor(() -> controller.engineState() == EngineState.DEVICE_LOST);
+            backend.publishDeviceEvent(new com.benesquivelmusic.daw.sdk.audio.AudioDeviceEvent.DeviceArrived(active));
+            waitFor(() -> controller.engineState() == EngineState.STOPPED);
+            // The return runs under the controller's monitor, its notice included.
+            synchronized (controller) {
+                return List.copyOf(notices);
+            }
+        } finally {
+            engine.stopAudioOutput();
+            engine.stop();
+            controller.shutdown();
+        }
+    }
+
+    /** Story 339, ruling R6: with nothing rescued, the return says the device is back and that Play continues. */
+    @Test
+    void theLostDevicesReturnWithNothingRescuedSaysPlayContinues() throws InterruptedException {
+        List<LeveledNotice> notices = loseAndReturn("SpyReturnPlay", false);
+
+        assertThat(notices).last().isEqualTo(new LeveledNotice(NotificationLevel.SUCCESS,
+                "Interface A reconnected. Press Play to continue.", Optional.empty()));
+    }
+
+    /** Story 339, ruling R6: a rescued take's return is the record coordinator's to announce. */
+    @Test
+    void theLostDevicesReturnAfterARescuedTakeRaisesNoNotice() throws InterruptedException {
+        List<LeveledNotice> notices = loseAndReturn("SpyReturnRescued", true);
+
+        assertThat(notices).as("the loss's notice only").isNotEmpty()
+                .noneMatch(notice -> notice.message().contains("reconnected"));
+    }
+
+    /**
+     * Ruling R16a: the lost device returns but its own open fails, and the
+     * ladder's next rung opens another device; with nothing rescued the notice
+     * says where the audio is, not that the lost device reconnected.
+     */
+    @Test
+    void theLostDevicesReturnThatReopensOnAnotherDeviceSaysWhereTheAudioIs() throws InterruptedException {
+        AudioEngine engine = new AudioEngine(AudioFormat.CD_QUALITY);
+        List<LeveledNotice> notices = new java.util.concurrent.CopyOnWriteArrayList<>();
+        DefaultAudioEngineController controller = new DefaultAudioEngineController(engine, null, leveled(notices));
+        controller.setTakeRescuedQuery(() -> false);
+        SpyStreamingBackend lostBackend = new SpyStreamingBackend("SpyReturnElsewhere");
+        DeviceId lost = new DeviceId("SpyReturnElsewhere", "Interface A");
+        SpyStreamingBackend otherBackend = new SpyStreamingBackend("SpyReturnElsewhereOther");
+        DeviceId other = new DeviceId("SpyReturnElsewhereOther", "Interface B");
+        engine.setStreamingProvision(new StreamingProvision("SpyReturnElsewhere",
+                List.of(new BackendStreamRung(lostBackend, lost), new BackendStreamRung(otherBackend, other))));
+        engine.startAudioOutput();
+        assertThat(engine.openStreamDevice()).as("premise: the stream opened on the lost device").contains(lost);
+        try {
+            lostBackend.simulateDeviceRemoved(lost);
+            waitFor(() -> controller.engineState() == EngineState.DEVICE_LOST);
+            lostBackend.failOpensWith(new AudioBackendException("the driver reports no device"));
+            lostBackend.publishDeviceEvent(new com.benesquivelmusic.daw.sdk.audio.AudioDeviceEvent.DeviceArrived(lost));
+            waitFor(() -> controller.engineState() == EngineState.STOPPED);
+            List<LeveledNotice> seen;
+            synchronized (controller) {
+                seen = List.copyOf(notices);
+            }
+
+            assertThat(engine.openStreamDevice()).as("premise: the reopen landed on the other device").contains(other);
+            assertThat(seen).contains(new LeveledNotice(NotificationLevel.WARNING,
+                    "Audio is now on Interface B; Interface A could not be reopened. Press Play to continue, or"
+                            + " choose the device in Audio Settings.",
+                    Optional.of(NotificationBarSink.OPEN_AUDIO_SETTINGS)));
+            assertThat(seen).noneMatch(notice -> notice.level() == NotificationLevel.SUCCESS);
+        } finally {
+            engine.stopAudioOutput();
+            engine.stop();
+            controller.shutdown();
+        }
+    }
+
     @Test
     void shouldIgnoreRemovalOfUnrelatedDevice(@TempDir Path projectRoot)
             throws InterruptedException {

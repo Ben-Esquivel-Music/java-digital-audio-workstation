@@ -21,8 +21,8 @@ import java.util.MissingResourceException;
 import java.util.Objects;
 import java.util.ResourceBundle;
 import java.util.Set;
-import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * The §5.9 import/export "Settings profile" sheet — story 309, reachable
@@ -64,7 +64,7 @@ public final class SettingsProfileSheet extends StackPane {
 
     private final SettingsCatalogue catalogue;
     private final Function<String, Object> currentValues;
-    private final Consumer<Map<String, Object>> applyImported;
+    private final Predicate<Map<String, Object>> applyImported;
     private final Runnable onClose;
     private final SettingsProfileIO io;
 
@@ -81,14 +81,15 @@ public final class SettingsProfileSheet extends StackPane {
      * @param currentValues current-value access per descriptor id (the
      *                      dialog's persisted read path); not null
      * @param applyImported dialog-side bulk apply: seeds shell rows as
-     *                      pending edits then runs {@code applySettings()};
-     *                      not null
+     *                      pending edits then runs {@code applySettings()},
+     *                      and answers whether every setting was applied
+     *                      (none was left rejected); not null
      * @param onClose       unmounts the sheet from the dialog's content
      *                      stack; not null
      */
     public SettingsProfileSheet(SettingsCatalogue catalogue,
                                 Function<String, Object> currentValues,
-                                Consumer<Map<String, Object>> applyImported,
+                                Predicate<Map<String, Object>> applyImported,
                                 Runnable onClose) {
         this.catalogue = Objects.requireNonNull(catalogue, "catalogue must not be null");
         this.currentValues = Objects.requireNonNull(currentValues,
@@ -259,9 +260,10 @@ public final class SettingsProfileSheet extends StackPane {
     private void onImported(SettingsProfileIO.ImportOutcome outcome) {
         // Bulk apply FIRST (seed rows + applySettings — the existing
         // path), then report what was and was not applied.
-        applyImported.accept(outcome.applied());
+        boolean allApplied = applyImported.test(outcome.applied());
         showStatus(MessageFormat.format(
-                msg("settings.profile.imported"), outcome.applied().size()));
+                msg(allApplied ? "settings.profile.imported" : "settings.profile.importedNotAllApplied"),
+                outcome.applied().size()));
         renderRejects(outcome);
     }
 

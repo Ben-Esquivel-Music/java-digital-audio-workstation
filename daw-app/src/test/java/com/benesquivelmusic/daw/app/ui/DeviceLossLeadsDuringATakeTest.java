@@ -170,14 +170,13 @@ class DeviceLossLeadsDuringATakeTest {
                     "the Engine cell's model reads reconfiguring");
             assertThat(onFx(() -> fixture.coordinator().getState())).isEqualTo(RecordState.RECORDING);
             assertThat(fixture.engine().getCaptureHaltGeneration()).as("no capture halt").isEqualTo(halts);
-            assertThat(fixture.engineNotices()).endsWith("Reconfiguring audio engine…")
-                    .noneMatch(message -> message.contains("could not be reopened"));
+            assertThat(fixture.engineNotices()).noneMatch(message -> message.contains("could not be reopened"));
         } finally {
             close.countDown();
         }
         panel.get(10, TimeUnit.SECONDS);
         await(() -> controller.engineState() == EngineState.RUNNING, "the reopen after the panel's close");
-        assertThat(fixture.engineNotices()).endsWith("Reconfiguring audio engine…", "Audio engine reconfigured");
+        assertThat(fixture.engineNotices()).endsWith("Audio engine reconfigured");
         assertThat(onFx(() -> fixture.coordinator().getState())).isEqualTo(RecordState.RECORDING);
 
         runOnFx(fixture.controller()::toggleRecord);

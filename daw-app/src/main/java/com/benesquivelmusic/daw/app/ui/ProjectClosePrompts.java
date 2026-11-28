@@ -46,7 +46,12 @@ import java.util.function.Supplier;
  * {@code Discard and close}, apart on the left, never the default nor the
  * cancel button; and {@code Cancel}, which Escape and the window's close
  * box press. Not a {@code *Dialog}: it builds and shows an Alert, as the
- * doors' prompt does (known limit: no dismissibility gate covers Alerts).</p>
+ * doors' prompt does. Its prompts are answered headless by their buttons and
+ * by the close box ({@code ProjectClosePromptsTest}; the take rule's
+ * confirmation by Enter, Escape and the close box in
+ * {@code RecordingAtExitConfirmationTest}), and the source scan
+ * {@code EveryRawDialogCanBeClosedTest} requires a cancel-capable button at
+ * each Alert here that sets its own buttons.</p>
  *
  * <p>It also shows the takeover dialog of a lock another session took
  * (ruling R7), in its two variants — a save's ({@code Save As…} | {@code Not

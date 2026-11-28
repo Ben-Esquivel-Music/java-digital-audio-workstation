@@ -100,8 +100,9 @@ import java.util.logging.Logger;
  * read path ({@link SettingsShell.ValueAccess} over {@link SettingsModel}
  * and the three live managers), the per-descriptor render hints, and the
  * write path {@link #applySettings()} — which writes through the SAME
- * authorities as before (model setters, {@code KeyBindingManager}
- * clear-all-then-set, the unconditional {@link UiEvent.SettingsApplied}
+ * authorities as before (model setters, {@code KeyBindingManager}'s one
+ * atomic replacement of the whole binding set, which writes nothing when two
+ * actions share a shortcut, the unconditional {@link UiEvent.SettingsApplied}
  * publish of story 294).</p>
  *
  * <p>An optional {@link SettingsChangeListener} can be registered to
@@ -610,6 +611,7 @@ public final class SettingsDialog extends DawgDialog<Void> {
                         // Story 335 (studio ruling-2) — an import stages
                         // and commits in one action: a bulk Apply.
                         applySettingsWithCompletion(true);
+                        return shell.firstRejectedSetting().isEmpty();
                     },
                     this::hideProfileSheet);
         }
@@ -1665,8 +1667,10 @@ public final class SettingsDialog extends DawgDialog<Void> {
      * Applies the shell's pending edits through the same authorities as
      * the old tabbed dialog (§6.2 — the manager contract does not
      * change): model setters for every dirty model-backed id
-     * (write-on-dirty), {@code KeyBindingManager} clear-all-then-set with
-     * the pending-else-persisted effective map, then the UNCONDITIONAL
+     * (write-on-dirty), {@code KeyBindingManager}'s one atomic replacement
+     * with the pending-else-persisted effective map — on a shortcut two
+     * actions share it writes nothing and both rows are rejected — then the
+     * UNCONDITIONAL
      * story-294 {@link UiEvent.SettingsApplied} publish carrying
      * pending-else-current theme/density/motion, then the
      * {@link SettingsChangeListener}, then a shell re-seed from the
@@ -2685,9 +2689,12 @@ public final class SettingsDialog extends DawgDialog<Void> {
     }
 
     /**
-     * Persists the effective key bindings — pending edit if present,
-     * else the currently persisted binding — with the existing
-     * clear-all-then-set loop (no transient conflicts while re-assigning).
+     * Replaces the key bindings with the effective set — pending edit if
+     * present, else the currently persisted binding — in one
+     * {@link KeyBindingManager#replaceAllBindings} call. When two actions of
+     * that set share a combination (a stored set can hold one: loading checks
+     * nothing) no binding changes, both rows of every such pair are rejected,
+     * each naming the other action, and the rest of the Apply goes on.
      *
      * @param pendingEdits the shell's pending snapshot; a {@code null}
      *                     value clears that action's binding
@@ -2695,7 +2702,6 @@ public final class SettingsDialog extends DawgDialog<Void> {
     private void applyKeyBindings(Map<String, Object> pendingEdits) {
         KeyBindingManager keyBindingManager = model.getKeyBindingManager();
 
-        // Effective map FIRST (reads must precede the clear).
         Map<DawAction, KeyCombination> effective = new EnumMap<>(DawAction.class);
         for (DawAction action : DawAction.values()) {
             String id = KEYBINDING_PREFIX + action.name();
@@ -2710,16 +2716,12 @@ public final class SettingsDialog extends DawgDialog<Void> {
             }
         }
 
-        // First clear all bindings so we can re-assign without transient conflicts
-        for (DawAction action : DawAction.values()) {
-            keyBindingManager.setBinding(action, null);
-        }
-        // Then apply the effective bindings
-        for (DawAction action : DawAction.values()) {
-            KeyCombination combo = effective.get(action);
-            if (combo != null) {
-                keyBindingManager.setBinding(action, combo);
-            }
+        for (KeyBindingManager.BindingConflict conflict : keyBindingManager.replaceAllBindings(effective)) {
+            String combination = conflict.combination().getDisplayText();
+            shell.rejectSetting(KEYBINDING_PREFIX + conflict.first().name(), formatMessage(
+                    "settings.reject.keybinding.conflict", combination, conflict.second().displayName()));
+            shell.rejectSetting(KEYBINDING_PREFIX + conflict.second().name(), formatMessage(
+                    "settings.reject.keybinding.conflict", combination, conflict.first().displayName()));
         }
     }
 

@@ -930,6 +930,21 @@ today:
 > take elsewhere is refused). The "project-scoped `IncompleteTakeStore` directory" above no
 > longer exists. Story 339 keeps the sink's levels, rate limiting and the app-wide injection.
 
+*As built in story 339: the sink is one class, `NotificationBarSink`, which `MainController`
+builds once and passes by constructor to `DefaultAudioEngineController`,
+`ClockStatusIndicator`, `TrackBudgetUiBinding` and both places that build a `MixerView`; it
+shows a notice at the level and with the action the caller gives (`NotificationManager`'s
+level-taking defaults and `notifyWithAudioSettings`) and holds repeats back (§5.4's note).
+A project rebuild builds a new `MixerView` over it; the view's shorter constructors, which
+only tests call, write the warning to the log. The cue-bus check runs on every `refresh()`,
+the one after an audio reconfigure included, but only where the backend reports an output
+channel list (ASIO). The keybinding bullet reads differently:
+`KeyBindingManager.replaceAllBindings` checks the whole set first and writes nothing when
+two actions share a combination, so there is nothing to restore, and
+`SettingsDialog.applyKeyBindings` rejects both rows with its own sentence ("`<key>` is
+already assigned to `<action>`. Change or clear one of the two shortcuts."), not
+`KeyBindingManager`'s exception text; the rest of the Apply runs.*
+
 **Why constructor injection and not a service locator:** the noop bug survived because
 the default was silent and the field final — nothing forced the composition root to
 decide (§2.7). A required parameter makes "who sees this component's failures" a
@@ -967,6 +982,19 @@ structurally extinct, not individually patched.
 > confirmation, the unsaved-changes prompt and the “Project Taken Over” dialog — are `Alert`s: each
 > has a cancel button that Escape and the window's close box press, but a gate that discovers
 > `DawgDialog`s does not reach them. Story 333's Resolution records that, with its owner, story 339.
+
+*As built in story 339: no test discovers `DawgDialog`s. The base class keeps a dialog
+closable instead: when a `DawgDialog` shows and `DialogDismissibility.isDismissible`
+(JavaFX's closing rule: exactly one button, or one whose data is a cancel button) is false,
+it adds the hidden Cancel and logs a WARNING naming the dialog; `DialogDismissibilityTest`
+shows it on a `DawgDialog<Void>` with no button. Raw `Alert`, `Dialog`, `TextInputDialog`
+and `ChoiceDialog` sites in daw-app and daw-core main code are held by the source scan
+`EveryRawDialogCanBeClosedTest`: a site that sets its own buttons, or starts with none, must
+name a cancel-capable one, and its allowlist is empty. The scan reaches story 333's three
+close prompts, so the note above that no gate reaches them no longer holds. A keyboard
+Escape does not reach a dialog whose Cancel is hidden, because the hidden button's scene
+accelerator takes the key (future story 414); the close box, the header glyph and
+`close()` do.*
 
 **Why hidden‑CANCEL over window‑level close mechanics:** the hidden button routes
 *all* dismiss paths (Esc, [X], glyph, programmatic close) through one
@@ -1064,6 +1092,17 @@ whether or not a reopen waits: the person's settings stand, nothing reopens for 
 request, and with the panel open the Apply's open is refused as any open is then (rulings
 E288 and E304). Row 3's fault cell is the strip's Engine cell (§6.2's note).*
 
+*As built in story 339: rows 9 and 13 read differently. Row 9: each controller notice
+carries a level and, where it has one, an action (story 339, ruling R1): an ERROR offers Reconnect or Open
+Audio Settings, never a restart; "Reconfiguring audio engine…" is a log line only (ruling
+R2); the lost device's return says "`<name>` reconnected. Press Play to continue.", or
+where the audio is when the reopen landed on another device, and nothing after a rescued
+take, which the record coordinator announces (rulings R6 and R16). The removal and return
+notices answer a backend's device reports, which no production backend sends yet (future
+story 461). Row 13, for a keybinding conflict: nothing is thrown, caught or logged; the
+whole set is checked before anything is written, both rows show the conflict and the rest
+of the Apply runs, so there is no state to roll back.*
+
 ### 5.2 Dialog dismissibility
 
 | Dismiss route              | Required behaviour (every modal `DawgDialog`)                        |
@@ -1148,6 +1187,18 @@ devices from then on and the log names each device left behind (ruling E205).*
 | Message names the thing      | The device, plugin, setting, or action — never a bare exception class |
 | No toast from the RT thread  | Producers are FX‑side drains only (§2.3)                            |
 | Actionable when possible     | Restart engine / Open Audio Settings / Open Log Folder as toast actions |
+
+*As built in story 339: the window's notification sink, `NotificationBarSink`, limits its
+notices by what the bar shows, not by a fingerprint window (§6.2's notes are the funnel's).
+An ERROR is shown every time. Any other notice is held back only while it is the last
+notice the bar showed, from any producer, and was shown less than 30 s ago; a held-back
+repeat goes to the log, not the history, and a repeat after the window, with nothing else
+shown since, carries the count of occurrences since its first showing (story 339, rulings
+R3 and R4). A repeat that never comes back after the window is in the log only. The track
+CPU budget notice keeps its own 30 s throttle, and notices other code shows on the bar
+directly are not held back. The controller's device notices that carry an action offer Reconnect or Open Audio
+Settings, never Restart engine (story 338, ruling E6); notices that still show an engine
+message are future story 471's.*
 
 ### 5.5 Fault eviction truth table
 
@@ -1271,6 +1322,16 @@ Four permanent tests, in the repo's established source‑scan/sentinel idiom
    asserting `NotificationManager.noop()` is referenced only from test scope and
    explicit headless composition roots; with the defaulting constructor removed
    (§4.5) the §1.5 class becomes unrepresentable.
+
+   *As built in story 339: gate 1 is a repair at run time and a source scan, not a test that
+   fails on a construction. `DawgDialog` makes a dialog closable when it shows (§4.6's note),
+   as `DialogDismissibilityTest.aDialogGivenNoButtonClosesWhenAskedAndShowAndWaitReturns`
+   shows on a `DawgDialog<Void>` with no button, so a zero-button host cannot trap the person
+   and does not fail CI either; raw JavaFX dialogs are held by
+   `EveryRawDialogCanBeClosedTest` with an empty allowlist. Gate 2 is
+   `NoNoopNotificationManagerInProductionTest`, a source scan that lets no daw-app main
+   source but `NotificationManager` itself use `noop()`, headless roots included. Neither
+   gate was proven by a mutant run: each scan test checks its rule on fixtures of its own.*
 3. **RT purity of the guards (story 337).** Extend the bytecode‑sentinel approach:
    callback‑path classes (backend guards, health record) must not reference
    `SubmissionPublisher`, `ReentrantLock`, logging, or collection iteration in RT
@@ -1470,6 +1531,21 @@ bindings intact and shows the conflict message.
 provably not noop — sequencing injection *before* the watchdog means the first
 DEVICE_LOST the watchdog ever raises is visible. The 313 bug class becomes
 unrepresentable rather than merely fixed.
+
+*As built in story 339, after story 338 by its manager's decision (Stage 5's note): the
+2-arg constructor and the OS-temp take store had gone with story 327, so the scope as built
+is the one sink class with levels, actions and the repeat rule, the mixer's check, the
+atomic keybinding apply, the named palette copy and the two gates (§4.5's, §5.4's and
+§6.3's notes). The proof as it holds: a simulated unplug puts "Audio device disconnected —
+playback stopped" on a real bar at ERROR with Open Audio Settings
+(`DeviceLossNoticeReachesTheBarTest.anUnplugPutsTheDeviceLostNoticeOnTheBarWithOpenAudioSettings`);
+an Apply over a stored conflict keeps every shortcut, rejects both rows and runs the later
+steps
+(`KeyBindingConflictOnApplyTest.anApplyOverAStoredConflictKeepsEveryShortcutRejectsBothRowsAndRunsTheLaterSteps`);
+a failed palette command's notice names it
+(`CommandPaletteFailureIsVisibleTest.aPaletteCommandThatThrowsIsANoticeNamingTheCommandAndIsNotRecent`);
+and the gates pass on the tree and on their fixtures, with no mutant run. The Unblocks
+paragraph does not hold: Stage 5 landed first.*
 
 ### Stage 5 — Engine Health: Watchdog, Xrun Counter, Clock and State Surfaces (story 338)
 
