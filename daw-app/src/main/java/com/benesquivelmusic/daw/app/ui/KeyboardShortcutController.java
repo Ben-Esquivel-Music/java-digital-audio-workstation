@@ -3,8 +3,16 @@ package com.benesquivelmusic.daw.app.ui;
 import com.benesquivelmusic.daw.core.transport.TransportState;
 import com.benesquivelmusic.daw.sdk.edit.RippleMode;
 import javafx.collections.ObservableMap;
+import javafx.event.EventHandler;
+import javafx.scene.Node;
 import javafx.scene.Scene;
+import javafx.scene.control.ComboBox;
+import javafx.scene.control.Spinner;
+import javafx.scene.control.TextInputControl;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyCodeCombination;
 import javafx.scene.input.KeyCombination;
+import javafx.scene.input.KeyEvent;
 
 import java.util.EnumMap;
 import java.util.Map;
@@ -23,6 +31,14 @@ import java.util.logging.Logger;
 final class KeyboardShortcutController {
 
     private static final Logger LOG = Logger.getLogger(KeyboardShortcutController.class.getName());
+
+    private static final Map<KeyCombination, DawAction> ARRANGEMENT_KEYS = Map.of(
+            new KeyCodeCombination(KeyCode.PLUS), DawAction.ZOOM_IN,
+            new KeyCodeCombination(KeyCode.EQUALS, KeyCombination.SHIFT_DOWN), DawAction.ZOOM_IN,
+            new KeyCodeCombination(KeyCode.ADD), DawAction.ZOOM_IN,
+            new KeyCodeCombination(KeyCode.MINUS), DawAction.ZOOM_OUT,
+            new KeyCodeCombination(KeyCode.SUBTRACT), DawAction.ZOOM_OUT,
+            new KeyCodeCombination(KeyCode.HOME), DawAction.ZOOM_TO_FIT);
 
     interface Host {
         TransportState transportState();
@@ -83,6 +99,7 @@ final class KeyboardShortcutController {
         void onZoomIn();
         void onZoomOut();
         void onZoomToFit();
+        default boolean isArrangementActive() { return false; }
         void switchView(DawView view);
         void onToggleBrowser();
         void onToggleHistory();
@@ -204,6 +221,7 @@ final class KeyboardShortcutController {
     private final KeyBindingManager keyBindingManager;
     private final Host host;
     private final BooleanSupplier projectActionsAllowed;
+    private final Map<DawAction, Runnable> actions;
 
     KeyboardShortcutController(KeyBindingManager keyBindingManager, Host host) {
         this(keyBindingManager, host, () -> true);
@@ -213,6 +231,7 @@ final class KeyboardShortcutController {
         this.keyBindingManager = keyBindingManager;
         this.host = host;
         this.projectActionsAllowed = Objects.requireNonNull(projectActionsAllowed);
+        actions = Map.copyOf(createActionHandlers());
     }
 
     /**
@@ -222,6 +241,10 @@ final class KeyboardShortcutController {
      * handlers with the command palette without duplicating the wiring.
      */
     Map<DawAction, Runnable> buildActionHandlers() {
+        return actions;
+    }
+
+    private Map<DawAction, Runnable> createActionHandlers() {
         Map<DawAction, Runnable> actionHandlers = new EnumMap<>(DawAction.class);
         // Story 262 — Space now toggles pause when playing (matching the
         // Play button's toggle behavior from UI Design Book §5.1). The
@@ -353,6 +376,10 @@ final class KeyboardShortcutController {
 
         Map<DawAction, Runnable> actionHandlers = buildActionHandlers();
 
+        // Bubbling from the focused node gives controls first use of their own keys.
+        scene.getRoot().removeEventHandler(KeyEvent.KEY_PRESSED, arrangementKeyHandler);
+        scene.getRoot().addEventHandler(KeyEvent.KEY_PRESSED, arrangementKeyHandler);
+
         for (DawAction action : DawAction.values()) {
             Runnable handler = actionHandlers.get(action);
             if (handler == null) {
@@ -385,5 +412,38 @@ final class KeyboardShortcutController {
         }
 
         LOG.fine("Registered keyboard shortcuts");
+    }
+
+    private final EventHandler<KeyEvent> arrangementKeyHandler = this::handleArrangementKey;
+
+    private void handleArrangementKey(KeyEvent event) {
+        for (Map.Entry<KeyCombination, DawAction> alias : ARRANGEMENT_KEYS.entrySet()) {
+            if (!alias.getKey().match(event)) continue;
+            if (!(event.getTarget() instanceof Node target) || editingText(target)
+                    || editingText(target.getScene().getFocusOwner())
+                    || keyBindingManager.getActionForBinding(alias.getKey()).isPresent()) {
+                return;
+            }
+            DawAction action = alias.getValue();
+            if (!host.isArrangementActive()) {
+                if (event.getCode() != KeyCode.HOME) return;
+                action = DawAction.SKIP_TO_START;
+            }
+            if (!keyBindingManager.isCustomized(action)) {
+                actions.get(action).run();
+                event.consume();
+            }
+            return;
+        }
+    }
+
+    private static boolean editingText(Node node) {
+        for (Node parent = node; parent != null; parent = parent.getParent()) {
+            if (parent instanceof TextInputControl || parent instanceof Spinner<?> spinner && spinner.isEditable()
+                    || parent instanceof ComboBox<?> combo && combo.isEditable()) {
+                return true;
+            }
+        }
+        return false;
     }
 }

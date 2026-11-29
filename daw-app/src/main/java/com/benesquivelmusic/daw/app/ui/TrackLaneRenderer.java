@@ -8,9 +8,7 @@ import com.benesquivelmusic.daw.app.ui.theme.HardcodedColorAllowed;
  * Renders the alternating track lane backgrounds and separator lines on
  * the arrangement canvas, plus the empty-area fill below the last track.
  *
- * <p>Stateless — callers precompute each lane's Y offset (typically in a
- * cached array) and pass them in, so the renderer remains agnostic to
- * the canvas's automation-lane bookkeeping.</p>
+ * Row positions come from the same navigator used by strips and hit-testing.
  */
 @HardcodedColorAllowed("story 277 follow-up: migrate Canvas/inline paints to resolved -token CSS")
 final class TrackLaneRenderer {
@@ -25,26 +23,14 @@ final class TrackLaneRenderer {
     /**
      * Draws track lane backgrounds, separators, and the fill below the
      * last track.
-     *
-     * @param gc                 the graphics context
-     * @param trackCount         the number of tracks
-     * @param laneYCache         per-track cumulative top Y offsets (canvas space)
-     * @param trackHeight        the height of a single track lane in pixels
-     * @param effectiveHeights   per-track effective height including any
-     *                           expanded automation lane
-     * @param canvasWidth        canvas width in pixels
-     * @param canvasHeight       canvas height in pixels
-     * @param contentBottomY     Y of the bottom of the last track lane
-     *                           (canvas space, after scroll)
      */
-    static void draw(GraphicsContext gc,
-                     int trackCount, double[] laneYCache, double trackHeight,
-                     double[] effectiveHeights,
-                     double canvasWidth, double canvasHeight,
-                     double contentBottomY) {
+    static void draw(GraphicsContext gc, ArrangementNavigator navigator, int trackCount,
+                     double canvasWidth, double canvasHeight) {
+        double trackHeight = navigator.getTrackHeight();
+        double contentBottomY = navigator.getContentHeight() - navigator.getScrollYPixels();
         for (int i = 0; i < trackCount; i++) {
-            double y = laneYCache[i];
-            double effectiveHeight = effectiveHeights[i];
+            double y = navigator.rowTop(i);
+            double effectiveHeight = navigator.rowHeight(i);
             if (y + effectiveHeight < 0) {
                 continue;
             }

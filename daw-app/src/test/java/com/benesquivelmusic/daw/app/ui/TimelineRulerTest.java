@@ -191,7 +191,7 @@ class TimelineRulerTest {
     }
 
     @Test
-    void shouldClampNegativeTotalBeatsToZero() throws Exception {
+    void shouldUseTheEmptyArrangementExtentForNegativeTotalBeats() throws Exception {
         Transport transport = new Transport();
         TimelineRuler ruler = createOnFxThread(transport);
 
@@ -201,7 +201,7 @@ class TimelineRulerTest {
             latch.countDown();
         });
         latch.await(5, TimeUnit.SECONDS);
-        assertThat(ruler.getTotalBeats()).isCloseTo(0.0, within(1e-9));
+        assertThat(ruler.getTotalBeats()).isEqualTo(ArrangementNavigator.DEFAULT_SESSION_BEATS);
     }
 
     // ── auto-scroll ─────────────────────────────────────────────────────────

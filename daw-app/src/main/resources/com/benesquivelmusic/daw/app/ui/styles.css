@@ -3412,3 +3412,13 @@
     -fx-alignment: center-right;
     -fx-padding: 8 0 0 0;
 }
+.arrangement-minimap {
+    -fx-background-color: -surface-2;
+}
+
+.arrangement-minimap-frame {
+    -fx-fill: derive(-accent, -75%);
+    -fx-opacity: 0.65;
+    -fx-stroke: -accent;
+    -fx-stroke-type: inside;
+}

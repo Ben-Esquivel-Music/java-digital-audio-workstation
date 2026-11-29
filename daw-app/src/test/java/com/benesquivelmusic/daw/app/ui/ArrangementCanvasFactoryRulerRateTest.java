@@ -140,9 +140,15 @@ class ArrangementCanvasFactoryRulerRateTest {
 
     private static ArrangementCanvasFactory.Result create(ArrangementCanvasFactory.Host host) {
         StackPane content = new StackPane();
-        VBox column = new VBox(content);
+        VBox rulerHost = new VBox();
+        VBox column = new VBox(rulerHost, content);
         new Scene(column, 800, 400);
-        return ArrangementCanvasFactory.create(content, host, beat -> { });
+        ArrangementCanvasFactory.Result result = ArrangementCanvasFactory.create(content, host, beat -> { },
+                new ArrangementNavigator());
+        rulerHost.getChildren().add(result.ruler());
+        column.applyCss();
+        column.layout();
+        return result;
     }
 
     /** An upper-half (loop) primary-button event without modifiers; y = 8 on the 32 px ruler. */

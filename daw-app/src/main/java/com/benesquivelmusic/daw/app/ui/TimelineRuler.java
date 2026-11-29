@@ -121,10 +121,8 @@ public final class TimelineRuler extends Pane {
     private TimelineRulerModel model;
     private final Canvas canvas;
 
-    private double pixelsPerBeat = BASE_PIXELS_PER_BEAT;
-    private double scrollOffsetBeats = 0.0;
+    private final ArrangementNavigator navigator;
     private double playheadPositionBeats = 0.0;
-    private double totalBeats = 0.0;
     private boolean autoScroll = true;
 
     /**
@@ -219,6 +217,11 @@ public final class TimelineRuler extends Pane {
      * @param transport the transport providing tempo, position and time-signature data
      */
     public TimelineRuler(Transport transport) {
+        this(transport, new ArrangementNavigator());
+    }
+
+    TimelineRuler(Transport transport, ArrangementNavigator navigator) {
+        this.navigator = Objects.requireNonNull(navigator);
         Objects.requireNonNull(transport, "transport must not be null");
         this.model = new TimelineRulerModel(transport);
         this.canvas = new Canvas();
@@ -239,6 +242,7 @@ public final class TimelineRuler extends Pane {
         canvas.widthProperty().addListener((obs, oldV, newV) -> redraw());
         canvas.heightProperty().addListener((obs, oldV, newV) -> redraw());
 
+        navigator.addChangeListener(this::redraw);
         canvas.setOnMousePressed(this::handleMousePressed);
         canvas.setOnMouseDragged(this::handleMouseDragged);
         canvas.setOnMouseReleased(this::handleMouseReleased);
@@ -341,7 +345,7 @@ public final class TimelineRuler extends Pane {
 
     /** Returns the current pixels-per-beat scale. */
     public double getPixelsPerBeat() {
-        return pixelsPerBeat;
+        return navigator.currentPixelsPerBeat();
     }
 
     /**
@@ -353,8 +357,7 @@ public final class TimelineRuler extends Pane {
         if (pixelsPerBeat <= 0) {
             throw new IllegalArgumentException("pixelsPerBeat must be positive: " + pixelsPerBeat);
         }
-        this.pixelsPerBeat = pixelsPerBeat;
-        redraw();
+        navigator.setPixelsPerBeat(pixelsPerBeat);
     }
 
     /**
@@ -368,13 +371,12 @@ public final class TimelineRuler extends Pane {
 
     /** Returns the scroll offset in beats. */
     public double getScrollOffsetBeats() {
-        return scrollOffsetBeats;
+        return navigator.getScrollXBeats();
     }
 
     /** Sets the horizontal scroll offset in beats. */
     public void setScrollOffsetBeats(double scrollOffsetBeats) {
-        this.scrollOffsetBeats = Math.max(0.0, scrollOffsetBeats);
-        redraw();
+        navigator.setScrollXBeats(scrollOffsetBeats);
     }
 
     /** Returns the playhead position in beats. */
@@ -384,6 +386,7 @@ public final class TimelineRuler extends Pane {
 
     /** Sets the playhead position in beats and redraws. */
     public void setPlayheadPositionBeats(double positionInBeats) {
+        if (playheadPositionBeats == Math.max(0.0, positionInBeats)) return;
         this.playheadPositionBeats = Math.max(0.0, positionInBeats);
         if (autoScroll) {
             ensurePlayheadVisible();
@@ -393,13 +396,12 @@ public final class TimelineRuler extends Pane {
 
     /** Returns the total project length in beats. */
     public double getTotalBeats() {
-        return totalBeats;
+        return navigator.getMinimapModel().getTotalDurationBeats();
     }
 
-    /** Sets the total project length in beats (for determining ruler extent). */
+    /** Sets the full time extent. An empty session uses the initial arrangement duration. */
     public void setTotalBeats(double totalBeats) {
-        this.totalBeats = Math.max(0.0, totalBeats);
-        redraw();
+        navigator.setTotalSessionBeats(totalBeats > 0 ? totalBeats : ArrangementNavigator.DEFAULT_SESSION_BEATS);
     }
 
     /** Returns {@code true} if auto-scroll is enabled. */
@@ -527,11 +529,11 @@ public final class TimelineRuler extends Pane {
     }
 
     private void drawSubdivisions(GraphicsContext gc, double w, double h) {
-        double subdivision = model.subdivisionForZoom(pixelsPerBeat);
+        double subdivision = model.subdivisionForZoom(getPixelsPerBeat());
         int beatsPerBar = model.getTransport().getTimeSignatureNumerator();
 
-        double startBeat = Math.floor(scrollOffsetBeats / subdivision) * subdivision;
-        double endBeat = scrollOffsetBeats + w / pixelsPerBeat;
+        double startBeat = Math.floor(getScrollOffsetBeats() / subdivision) * subdivision;
+        double endBeat = getScrollOffsetBeats() + w / getPixelsPerBeat();
 
         gc.setFont(labelFont);
         gc.setTextAlign(TextAlignment.LEFT);
@@ -545,7 +547,7 @@ public final class TimelineRuler extends Pane {
             if (beat < 0) {
                 continue;
             }
-            double x = (beat - scrollOffsetBeats) * pixelsPerBeat;
+            double x = (beat - getScrollOffsetBeats()) * getPixelsPerBeat();
 
             boolean isBarLine = isBarBoundary(beat, beatsPerBar);
             if (isBarLine) {
@@ -585,7 +587,7 @@ public final class TimelineRuler extends Pane {
      * @return the label stride in bars, a power of two
      */
     private int barLabelStride(double subdivision, int beatsPerBar, double firstBeat, double lastBeat, double gap) {
-        double barWidth = beatsPerBar * pixelsPerBeat;
+        double barWidth = beatsPerBar * getPixelsPerBeat();
         int stride = (int) Math.max(1, Math.round(subdivision / beatsPerBar));
         if (!(barWidth > 0) || beatsPerBar <= 0) {
             return stride;
@@ -609,7 +611,7 @@ public final class TimelineRuler extends Pane {
     }
 
     private void drawPlayhead(GraphicsContext gc, double h) {
-        double x = (playheadPositionBeats - scrollOffsetBeats) * pixelsPerBeat;
+        double x = (playheadPositionBeats - getScrollOffsetBeats()) * getPixelsPerBeat();
         if (x >= 0 && x <= canvas.getWidth()) {
             gc.setFill(PLAYHEAD_COLOR);
             gc.fillRect(x - PLAYHEAD_WIDTH / 2.0, 0, PLAYHEAD_WIDTH, h);
@@ -629,8 +631,8 @@ public final class TimelineRuler extends Pane {
         }
         double loopStart = transport.getLoopStartInBeats();
         double loopEnd = transport.getLoopEndInBeats();
-        double x1 = (loopStart - scrollOffsetBeats) * pixelsPerBeat;
-        double x2 = (loopEnd - scrollOffsetBeats) * pixelsPerBeat;
+        double x1 = (loopStart - getScrollOffsetBeats()) * getPixelsPerBeat();
+        double x2 = (loopEnd - getScrollOffsetBeats()) * getPixelsPerBeat();
 
         double drawX1 = Math.max(0, x1);
         double drawX2 = Math.min(w, x2);
@@ -649,7 +651,7 @@ public final class TimelineRuler extends Pane {
         double loopEnd = transport.getLoopEndInBeats();
         double w = canvas.getWidth();
 
-        double startX = (loopStart - scrollOffsetBeats) * pixelsPerBeat;
+        double startX = (loopStart - getScrollOffsetBeats()) * getPixelsPerBeat();
         if (startX >= -LOOP_HANDLE_WIDTH && startX <= w + LOOP_HANDLE_WIDTH) {
             gc.setStroke(LOOP_HANDLE_LINE_COLOR);
             gc.setLineWidth(1.5);
@@ -658,7 +660,7 @@ public final class TimelineRuler extends Pane {
             gc.fillRect(startX - LOOP_HANDLE_WIDTH / 2.0, 0, LOOP_HANDLE_WIDTH, h * 0.5);
         }
 
-        double endX = (loopEnd - scrollOffsetBeats) * pixelsPerBeat;
+        double endX = (loopEnd - getScrollOffsetBeats()) * getPixelsPerBeat();
         if (endX >= -LOOP_HANDLE_WIDTH && endX <= w + LOOP_HANDLE_WIDTH) {
             gc.setStroke(LOOP_HANDLE_LINE_COLOR);
             gc.setLineWidth(1.5);
@@ -676,8 +678,8 @@ public final class TimelineRuler extends Pane {
         }
         double punchStartBeats = framesToBeats(punch.startFrames());
         double punchEndBeats = framesToBeats(punch.endFrames());
-        double x1 = (punchStartBeats - scrollOffsetBeats) * pixelsPerBeat;
-        double x2 = (punchEndBeats - scrollOffsetBeats) * pixelsPerBeat;
+        double x1 = (punchStartBeats - getScrollOffsetBeats()) * getPixelsPerBeat();
+        double x2 = (punchEndBeats - getScrollOffsetBeats()) * getPixelsPerBeat();
 
         double drawX1 = Math.max(0, x1);
         double drawX2 = Math.min(w, x2);
@@ -699,7 +701,7 @@ public final class TimelineRuler extends Pane {
         double punchStartBeats = framesToBeats(punch.startFrames());
         double punchEndBeats = framesToBeats(punch.endFrames());
 
-        double startX = (punchStartBeats - scrollOffsetBeats) * pixelsPerBeat;
+        double startX = (punchStartBeats - getScrollOffsetBeats()) * getPixelsPerBeat();
         if (startX >= -PUNCH_HANDLE_WIDTH && startX <= w + PUNCH_HANDLE_WIDTH) {
             lastDrawnPunchInX = startX;
             gc.setStroke(PUNCH_HANDLE_LINE_COLOR);
@@ -713,7 +715,7 @@ public final class TimelineRuler extends Pane {
             gc.fillText("I", startX + TEXT_GAP * uiScale, h * 0.5 - TEXT_GAP * uiScale);
         }
 
-        double endX = (punchEndBeats - scrollOffsetBeats) * pixelsPerBeat;
+        double endX = (punchEndBeats - getScrollOffsetBeats()) * getPixelsPerBeat();
         if (endX >= -PUNCH_HANDLE_WIDTH && endX <= w + PUNCH_HANDLE_WIDTH) {
             lastDrawnPunchOutX = endX;
             gc.setStroke(PUNCH_HANDLE_LINE_COLOR);
@@ -806,8 +808,8 @@ public final class TimelineRuler extends Pane {
         if (endBeat <= startBeat) {
             return null;
         }
-        double x1 = (startBeat - scrollOffsetBeats) * pixelsPerBeat;
-        double x2 = (endBeat - scrollOffsetBeats) * pixelsPerBeat;
+        double x1 = (startBeat - getScrollOffsetBeats()) * getPixelsPerBeat();
+        double x2 = (endBeat - getScrollOffsetBeats()) * getPixelsPerBeat();
         double drawX1 = Math.max(0, x1);
         double drawX2 = Math.min(w, x2);
         if (drawX2 <= drawX1) {
@@ -834,8 +836,8 @@ public final class TimelineRuler extends Pane {
         double postBeats = prpr.postBars() * (double) transport.getTimeSignatureNumerator();
         double startBeat = anchor;
         double endBeat = anchor + postBeats;
-        double x1 = (startBeat - scrollOffsetBeats) * pixelsPerBeat;
-        double x2 = (endBeat - scrollOffsetBeats) * pixelsPerBeat;
+        double x1 = (startBeat - getScrollOffsetBeats()) * getPixelsPerBeat();
+        double x2 = (endBeat - getScrollOffsetBeats()) * getPixelsPerBeat();
         double drawX1 = Math.max(0, x1);
         double drawX2 = Math.min(w, x2);
         if (drawX2 <= drawX1) {
@@ -973,8 +975,8 @@ public final class TimelineRuler extends Pane {
         if (!transport.isLoopEnabled()) {
             return DragMode.NONE;
         }
-        double startX = (transport.getLoopStartInBeats() - scrollOffsetBeats) * pixelsPerBeat;
-        double endX = (transport.getLoopEndInBeats() - scrollOffsetBeats) * pixelsPerBeat;
+        double startX = (transport.getLoopStartInBeats() - getScrollOffsetBeats()) * getPixelsPerBeat();
+        double endX = (transport.getLoopEndInBeats() - getScrollOffsetBeats()) * getPixelsPerBeat();
         if (Math.abs(mouseX - startX) <= LOOP_HANDLE_HIT_ZONE) {
             return DragMode.LOOP_START_HANDLE;
         }
@@ -989,8 +991,8 @@ public final class TimelineRuler extends Pane {
         if (punch == null) {
             return DragMode.NONE;
         }
-        double inX = (framesToBeats(punch.startFrames()) - scrollOffsetBeats) * pixelsPerBeat;
-        double outX = (framesToBeats(punch.endFrames()) - scrollOffsetBeats) * pixelsPerBeat;
+        double inX = (framesToBeats(punch.startFrames()) - getScrollOffsetBeats()) * getPixelsPerBeat();
+        double outX = (framesToBeats(punch.endFrames()) - getScrollOffsetBeats()) * getPixelsPerBeat();
         if (Math.abs(mouseX - inX) <= PUNCH_HANDLE_HIT_ZONE) {
             return DragMode.PUNCH_IN_HANDLE;
         }
@@ -1112,7 +1114,7 @@ public final class TimelineRuler extends Pane {
     }
 
     private double pixelToScrolledBeat(double pixelX) {
-        return model.pixelToBeats(pixelX + scrollOffsetBeats * pixelsPerBeat, pixelsPerBeat);
+        return model.pixelToBeats(pixelX + getScrollOffsetBeats() * getPixelsPerBeat(), getPixelsPerBeat());
     }
 
     private double snapBeat(double beat) {
@@ -1129,14 +1131,14 @@ public final class TimelineRuler extends Pane {
     }
 
     private void ensurePlayheadVisible() {
-        double viewWidthBeats = canvas.getWidth() / pixelsPerBeat;
+        double viewWidthBeats = canvas.getWidth() / getPixelsPerBeat();
         if (viewWidthBeats <= 0) {
             return;
         }
-        if (playheadPositionBeats < scrollOffsetBeats) {
-            scrollOffsetBeats = playheadPositionBeats;
-        } else if (playheadPositionBeats > scrollOffsetBeats + viewWidthBeats * 0.9) {
-            scrollOffsetBeats = playheadPositionBeats - viewWidthBeats * 0.1;
+        if (playheadPositionBeats < getScrollOffsetBeats()) {
+            setScrollOffsetBeats(playheadPositionBeats);
+        } else if (playheadPositionBeats > getScrollOffsetBeats() + viewWidthBeats * 0.9) {
+            setScrollOffsetBeats(playheadPositionBeats - viewWidthBeats * 0.1);
         }
     }
 }

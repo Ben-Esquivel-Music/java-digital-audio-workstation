@@ -402,6 +402,12 @@ final class TrackStripController {
      */
     HBox addTrackToUI(Track track, int uiIndex) {
         HBox trackItem = new HBox(8);
+        // At minimum track height, controls taller than the row must not
+        // intercept the pointer in the neighbouring strip.
+        javafx.scene.shape.Rectangle rowClip = new javafx.scene.shape.Rectangle();
+        rowClip.widthProperty().bind(trackItem.widthProperty());
+        rowClip.heightProperty().bind(trackItem.heightProperty());
+        trackItem.setClip(rowClip);
         trackItem.getStyleClass().add("track-item");
         trackItem.setUserData(track);
         trackItem.setPadding(new Insets(6, 8, 6, 8));
@@ -1130,8 +1136,7 @@ final class TrackStripController {
                             channelIdFor(copy), Instant.now()));
                     // duplicateTrack inserts at index+1 in the model; place UI strip to match
                     int modelIndex = project.getTracks().indexOf(copy);
-                    // trackListPanel child 0 is the "TRACKS" header, so offset by 1
-                    copyTrackItem = addTrackToUI(copy, modelIndex + 1);
+                    copyTrackItem = addTrackToUI(copy, modelIndex);
                     // story 293: arrangementPlaceholder binds ProjectVM.tracks
                     mixerView.refresh();
                 }
@@ -1460,11 +1465,7 @@ final class TrackStripController {
             zoomInItem.setStyle("-fx-opacity: 0.5;");
             Tooltip.install(zoomInItem.getGraphic(), new Tooltip("Already at maximum zoom level"));
         }
-        zoomInItem.setOnAction(_ -> {
-            zoomIn.run();
-            statusBarLabel.setText("Zoom in: " + currentZoomLevel.get().toPercentageString());
-            statusBarLabel.setGraphic(IconNode.of(DawIcon.ZOOM_IN, 12));
-        });
+        zoomInItem.setOnAction(_ -> zoomIn.run());
 
         MenuItem zoomOutItem = new MenuItem("Zoom Out");
         zoomOutItem.setGraphic(IconNode.of(DawIcon.ZOOM_OUT, 14));
@@ -1473,11 +1474,7 @@ final class TrackStripController {
             zoomOutItem.setStyle("-fx-opacity: 0.5;");
             Tooltip.install(zoomOutItem.getGraphic(), new Tooltip("Already at minimum zoom level"));
         }
-        zoomOutItem.setOnAction(_ -> {
-            zoomOut.run();
-            statusBarLabel.setText("Zoom out: " + currentZoomLevel.get().toPercentageString());
-            statusBarLabel.setGraphic(IconNode.of(DawIcon.ZOOM_OUT, 12));
-        });
+        zoomOutItem.setOnAction(_ -> zoomOut.run());
 
         // ── Snap toggle (Editing category) ──────────────────────────────────
         MenuItem snapItem = new MenuItem(snapEnabled.getAsBoolean() ? "Snap: ON" : "Snap: OFF");
@@ -2039,7 +2036,7 @@ final class TrackStripController {
                                 mixerView.refresh();
                             }
                         });
-                        animateDrop(trackListPanel.getChildren().get(finalTo + 1));
+                        animateDrop(trackListPanel.getChildren().get(finalTo));
                         syncMenuState.run();
                         markDirty.run();
                         statusBarLabel.setText("Moved track: " + sourceTrack.getName());
@@ -2068,14 +2065,11 @@ final class TrackStripController {
 
     /**
      * Reorders the track strip nodes in the {@code trackListPanel} to match a
-     * model-level move. Child index 0 is the "TRACKS" header label, so the
-     * model-to-UI offset is 1.
+     * model-level move. The fixed header is outside the scrolling rows.
      */
     private void reorderTrackStrip(int fromModelIndex, int toModelIndex) {
-        int fromUI = fromModelIndex + 1;
-        int toUI = toModelIndex + 1;
-        Node node = trackListPanel.getChildren().remove(fromUI);
-        trackListPanel.getChildren().add(toUI, node);
+        Node node = trackListPanel.getChildren().remove(fromModelIndex);
+        trackListPanel.getChildren().add(toModelIndex, node);
     }
 
     private Track findTrackById(String trackId) {

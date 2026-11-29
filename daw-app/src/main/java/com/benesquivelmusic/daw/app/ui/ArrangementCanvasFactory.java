@@ -3,9 +3,7 @@ package com.benesquivelmusic.daw.app.ui;
 import com.benesquivelmusic.daw.core.project.DawProject;
 import com.benesquivelmusic.daw.core.undo.UndoManager;
 import com.benesquivelmusic.daw.sdk.edit.RippleMode;
-import javafx.scene.Parent;
 import javafx.scene.layout.StackPane;
-import javafx.scene.layout.VBox;
 
 import java.util.function.Consumer;
 
@@ -47,23 +45,18 @@ final class ArrangementCanvasFactory {
     private ArrangementCanvasFactory() {}
 
     static Result create(StackPane arrangementContentPane, Host host,
-                         Consumer<Double> seekConsumer) {
-        ArrangementCanvas canvas = new ArrangementCanvas();
+                         Consumer<Double> seekConsumer, ArrangementNavigator navigator) {
+        ArrangementCanvas canvas = new ArrangementCanvas(navigator);
         arrangementContentPane.getChildren().addFirst(canvas);
-        canvas.prefWidthProperty().bind(arrangementContentPane.widthProperty());
-        canvas.prefHeightProperty().bind(arrangementContentPane.heightProperty());
+        canvas.setMinSize(0, 0);
 
-        TimelineRuler ruler = new TimelineRuler(host.project().getTransport());
+        TimelineRuler ruler = new TimelineRuler(host.project().getTransport(), navigator);
+        ruler.setAutoScroll(false); // The canvas follows the playhead for the shared viewport.
         // Story 328 — punch frames are PROJECT-rate; the ruler converts them to
         // beats at that rate so the drawn region matches the frames the capture
         // gate acts on (book §5.6). Re-applied on every project switch by
         // MainController.rebuildViewModels().
         ruler.setSampleRate(host.project().getFormat().sampleRate());
-        Parent contentParent = arrangementContentPane.getParent();
-        if (contentParent instanceof VBox vbox) {
-            int idx = vbox.getChildren().indexOf(arrangementContentPane);
-            if (idx >= 0) { vbox.getChildren().add(idx, ruler); }
-        }
         ruler.addSeekListener(seekConsumer::accept);
         // A loop or punch gesture that changed the transport marks the project
         // dirty (PR #984 review). Read live: the project is swapped on Open / New,

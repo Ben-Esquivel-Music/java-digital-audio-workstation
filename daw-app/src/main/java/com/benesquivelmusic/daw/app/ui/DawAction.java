@@ -22,7 +22,7 @@ public enum DawAction {
     RECORD("Record", Category.TRANSPORT,
             new KeyCodeCombination(KeyCode.R)),
     SKIP_TO_START("Skip to Start", Category.TRANSPORT,
-            new KeyCodeCombination(KeyCode.HOME)),
+            new KeyCodeCombination(KeyCode.HOME, KeyCombination.SHORTCUT_DOWN)),
     SKIP_TO_END("Skip to End", Category.TRANSPORT,
             new KeyCodeCombination(KeyCode.END)),
     TOGGLE_LOOP("Toggle Loop", Category.TRANSPORT,

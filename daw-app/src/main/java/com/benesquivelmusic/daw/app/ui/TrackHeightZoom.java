@@ -1,5 +1,7 @@
 package com.benesquivelmusic.daw.app.ui;
 
+import com.benesquivelmusic.daw.core.project.ViewportState;
+
 /**
  * Manages vertical zoom via the track height for the arrangement view.
  *
@@ -19,7 +21,7 @@ public final class TrackHeightZoom {
     public static final double MAX_TRACK_HEIGHT = 300.0;
 
     /** Default track height in pixels. */
-    public static final double DEFAULT_TRACK_HEIGHT = 80.0;
+    public static final double DEFAULT_TRACK_HEIGHT = ViewportState.DEFAULT_TRACK_HEIGHT;
 
     /** Multiplicative factor applied on each vertical zoom step. */
     public static final double ZOOM_FACTOR = 1.15;

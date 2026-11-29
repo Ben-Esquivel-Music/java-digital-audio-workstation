@@ -5011,10 +5011,6 @@ final class ProjectLifecycleController {
 
     private void rebuildUI() {
         trackListPanel.getChildren().clear();
-        Label header = new Label("TRACKS");
-        header.getStyleClass().add("panel-header");
-        // No icon-next-to-label per UI Design Book §2.4.
-        trackListPanel.getChildren().add(header);
         // Story 322 fix round (N1): the host owns the control-wiring generation
         // and constructs the fresh MixerView over it (MainController
         // .handleProjectRebuild), so the view's first refresh() binds through

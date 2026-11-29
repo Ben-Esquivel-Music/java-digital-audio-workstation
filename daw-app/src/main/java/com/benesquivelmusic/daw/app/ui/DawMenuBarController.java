@@ -173,6 +173,9 @@ public final class DawMenuBarController {
 
         // Window actions
         void onSwitchView(DawView view);
+        void onZoomIn();
+        void onZoomOut();
+        void onZoomToFit();
         void onToggleBrowser();
         void onToggleHistory();
         void onToggleNotificationHistory();

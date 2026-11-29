@@ -115,8 +115,8 @@ class ArrangementCanvasTest {
     }
 
     /**
-     * Snapshots a 400×200 canvas in a {@link javafx.scene.Scene} holding one
-     * 80 px audio track, at 20 px/beat, scrolled {@code scrollY} px, and
+     * Snapshots a 400×200 canvas in a {@link javafx.scene.Scene} with enough
+     * 80 px tracks to scroll {@code scrollY} px. At 20 px/beat the method
      * returns the ARGB of pixel ({@code x}, {@code y}). With {@code comped}
      * the track has three take lanes, each a clip over beats 0-2; with
      * {@code mainLaneClip} its main lane holds a clip over beats 0-10.
@@ -143,7 +143,8 @@ class ArrangementCanvasTest {
                 if (mainLaneClip) {
                     track.addClip(new AudioClip("Comp", 0.0, 10.0, null));
                 }
-                canvas.setTracks(List.of(track));
+                canvas.setTracks(List.of(track, new Track("Backing", TrackType.AUDIO),
+                        new Track("Room", TrackType.AUDIO), new Track("Return", TrackType.AUDIO)));
                 canvas.applyCss();
                 canvas.layout();
                 canvas.setScrollYPixels(scrollY);
@@ -244,6 +245,9 @@ class ArrangementCanvasTest {
         Platform.runLater(() -> {
             try {
                 ArrangementCanvas canvas = new ArrangementCanvas();
+                Track track = new Track("Lead", TrackType.AUDIO);
+                track.addClip(new AudioClip("Tail", 16, 4, null));
+                canvas.setTracks(List.of(track));
                 canvas.setScrollXBeats(10.5);
                 canvas.setScrollYPixels(42.0);
                 ref.set(canvas);

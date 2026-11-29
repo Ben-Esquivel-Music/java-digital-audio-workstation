@@ -31,6 +31,7 @@ import com.benesquivelmusic.daw.core.plugin.TunerPlugin;
 import com.benesquivelmusic.daw.core.plugin.builtin.midi.ArpeggiatorPlugin;
 import com.benesquivelmusic.daw.core.preset.ReflectivePresetSerializer;
 import com.benesquivelmusic.daw.core.project.DawProject;
+import com.benesquivelmusic.daw.core.project.ViewportState;
 import com.benesquivelmusic.daw.core.recording.Metronome;
 import com.benesquivelmusic.daw.core.reference.ReferenceTrack;
 import com.benesquivelmusic.daw.core.reference.ReferenceTrackManager;
@@ -731,12 +732,20 @@ class ProjectRoundTripInventoryTest {
     @MethodSource("reopenings")
     void layoutAndProjectPreferences(Reopened r) {
         SoftAssertions softly = new SoftAssertions();
+        fact(softly, r, "arrangement viewport", r.reopened().getViewportState(), r.original().getViewportState());
         fact(softly, r, "layout JSON", r.reopened().getLayoutJson(), r.original().getLayoutJson());
         fact(softly, r, "HRTF profile", r.reopened().getActiveHrtfProfileName(), r.original().getActiveHrtfProfileName());
         fact(softly, r, "loudness target", r.reopened().getLoudnessTarget(), r.original().getLoudnessTarget());
         fact(softly, r, "nudge settings", r.reopened().getNudgeSettings(), r.original().getNudgeSettings());
         fact(softly, r, "ripple mode", r.reopened().getRippleMode(), r.original().getRippleMode());
         softly.assertAll();
+    }
+
+    @Test
+    void openingLegacyProjectWithoutViewportUsesDefault() throws IOException {
+        DawProject reopened = new ProjectDeserializer().deserialize(
+                "<daw-project version=\"1\"><metadata><name>Legacy</name></metadata></daw-project>");
+        assertThat(reopened.getViewportState()).isEqualTo(ViewportState.defaultState());
     }
 
     private static void fact(SoftAssertions softly, Reopened r, String fact, Object actual, Object expected) {

@@ -201,6 +201,9 @@ final class ViewNavigationController {
     private GridResolution gridResolution;
 
     /** Per-view zoom levels — preserved when switching between views. */
+    private final ArrangementNavigator arrangementNavigator = new ArrangementNavigator();
+    private String arrangementZoomCaption;
+    private String displayedArrangementZoom;
     private final Map<DawView, ZoomLevel> viewZoomLevels = new EnumMap<>(DawView.class);
 
     // ── Performance Stage state (story 280) ──────────────────────────────────
@@ -904,8 +907,11 @@ final class ViewNavigationController {
      * Each view maintains its own independent zoom level.
      */
     void initializeZoomControls() {
+        arrangementNavigator.addChangeListener(this::refreshDisplayedArrangementZoom);
         for (DawView view : DawView.values()) {
-            viewZoomLevels.put(view, new ZoomLevel());
+            if (view != DawView.ARRANGEMENT && view != DawView.WORKSHOP) {
+                viewZoomLevels.put(view, new ZoomLevel());
+            }
         }
 
         // Wire Ctrl+Scroll zoom on the center content area
@@ -927,7 +933,7 @@ final class ViewNavigationController {
      */
     private void wireScrollZoom(Node node) {
         node.setOnScroll(event -> {
-            if (event.isControlDown()) {
+            if (!isArrangementActive() && event.isControlDown()) {
                 if (event.getDeltaY() > 0) {
                     onZoomIn();
                 } else if (event.getDeltaY() < 0) {
@@ -942,6 +948,10 @@ final class ViewNavigationController {
      * Zooms in on the active view.
      */
     void onZoomIn() {
+        if (isArrangementActive()) {
+            zoomArrangement(1);
+            return;
+        }
         ZoomLevel zoom = viewZoomLevels.get(activeView);
         zoom.zoomIn();
         updateZoomStatus("Zoom in: " + zoom.toPercentageString(), DawIcon.ZOOM_IN);
@@ -951,6 +961,10 @@ final class ViewNavigationController {
      * Zooms out on the active view.
      */
     void onZoomOut() {
+        if (isArrangementActive()) {
+            zoomArrangement(-1);
+            return;
+        }
         ZoomLevel zoom = viewZoomLevels.get(activeView);
         zoom.zoomOut();
         updateZoomStatus("Zoom out: " + zoom.toPercentageString(), DawIcon.ZOOM_OUT);
@@ -960,6 +974,11 @@ final class ViewNavigationController {
      * Resets the active view's zoom to fit all content.
      */
     void onZoomToFit() {
+        if (isArrangementActive()) {
+            arrangementNavigator.userNavigation(arrangementNavigator::fitAll);
+            updateArrangementZoomStatus("Zoom to fit: ", DawIcon.FULLSCREEN);
+            return;
+        }
         ZoomLevel zoom = viewZoomLevels.get(activeView);
         zoom.zoomToFit();
         updateZoomStatus("Zoom to fit: " + zoom.toPercentageString(), DawIcon.FULLSCREEN);
@@ -972,6 +991,7 @@ final class ViewNavigationController {
      * @param icon    the icon to display
      */
     private void updateZoomStatus(String message, DawIcon icon) {
+        displayedArrangementZoom = null;
         statusBarLabel.setText(message);
         statusBarLabel.setGraphic(IconNode.of(icon, 12));
         LOG.fine(() -> message + " (" + activeView + ")");
@@ -984,7 +1004,50 @@ final class ViewNavigationController {
      * @return the zoom level for the view
      */
     ZoomLevel getZoomLevel(DawView view) {
-        return viewZoomLevels.get(view);
+        return view == DawView.ARRANGEMENT || view == DawView.WORKSHOP
+                ? arrangementNavigator.getHorizontalZoom() : viewZoomLevels.get(view);
+    }
+
+    ArrangementNavigator arrangementNavigator() {
+        return arrangementNavigator;
+    }
+
+    void reportArrangementZoom() {
+        updateArrangementZoomStatus("Zoom: ", DawIcon.ZOOM_IN);
+    }
+
+    private void updateArrangementZoomStatus(String caption, DawIcon icon) {
+        arrangementZoomCaption = caption;
+        updateZoomStatus(caption + arrangementNavigator.getZoomPercentageString(), icon);
+        displayedArrangementZoom = statusBarLabel.getText();
+    }
+
+    private void refreshDisplayedArrangementZoom() {
+        // A resize can change a fitted scale. Only update this controller's
+        // current message; the status bar also belongs to other commands.
+        if (displayedArrangementZoom != null && displayedArrangementZoom.equals(statusBarLabel.getText())) {
+            statusBarLabel.setText(arrangementZoomCaption + arrangementNavigator.getZoomPercentageString());
+            displayedArrangementZoom = statusBarLabel.getText();
+        }
+    }
+
+    void zoomArrangementAt(int steps, double anchorX) {
+        arrangementNavigator.userNavigation(() -> arrangementNavigator.zoomHorizontalAt(steps, anchorX));
+        reportZoomStep(steps);
+    }
+
+    boolean isArrangementActive() {
+        return activeView == DawView.ARRANGEMENT || activeView == DawView.WORKSHOP;
+    }
+
+    void zoomArrangement(int steps) {
+        arrangementNavigator.userNavigation(() -> arrangementNavigator.zoomHorizontal(steps));
+        reportZoomStep(steps);
+    }
+
+    private void reportZoomStep(int steps) {
+        boolean zoomIn = steps > 0;
+        updateArrangementZoomStatus(zoomIn ? "Zoom in: " : "Zoom out: ", zoomIn ? DawIcon.ZOOM_IN : DawIcon.ZOOM_OUT);
     }
 
     // ── Accessors for host coordination ──────────────────────────────────────

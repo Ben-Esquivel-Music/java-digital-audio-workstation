@@ -450,6 +450,10 @@ final class MenuConstructionService {
         windowMenu.getItems().addAll(
                 arrangement, mixer, editor, mastering, performanceStage, workshop,
                 new SeparatorMenuItem(),
+                menuItem(DawAction.ZOOM_IN.displayName(), DawIcon.ZOOM_IN, DawAction.ZOOM_IN, host::onZoomIn),
+                menuItem(DawAction.ZOOM_OUT.displayName(), DawIcon.ZOOM_OUT, DawAction.ZOOM_OUT, host::onZoomOut),
+                menuItem(DawAction.ZOOM_TO_FIT.displayName(), DawIcon.FULLSCREEN, DawAction.ZOOM_TO_FIT, host::onZoomToFit),
+                new SeparatorMenuItem(),
                 toggleBrowser, toggleHistory, toggleNotifications, toggleViz,
                 toggleSessionManager,
                 new SeparatorMenuItem(),

@@ -56,8 +56,8 @@ final class EngineBinderConformanceTest {
     /** The one file allowed to call the engine setters. */
     private static final String BINDER_FILE = "EngineBinder.java";
 
-    /** Non-engine receivers of {@code .setTracks(} pinned exactly (sorted). */
-    private static final List<String> ALLOWED_SET_TRACKS_RECEIVERS = List.of("arrangementCanvas");
+    /** Both arrangement views receive the FX track list to paint lanes and their minimap overview. */
+    private static final List<String> ALLOWED_SET_TRACKS_RECEIVERS = List.of("arrangementCanvas", "arrangementMinimap");
 
     /** Non-engine rack receivers; the story-321 master rack also has a typed/file-scoped check below. */
     private static final List<String> ALLOWED_SET_MIXER_RECEIVERS = List.of("insertRack", "masterInsertRack");

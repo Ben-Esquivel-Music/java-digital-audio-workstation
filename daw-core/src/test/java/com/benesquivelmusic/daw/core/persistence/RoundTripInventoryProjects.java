@@ -64,6 +64,7 @@ import com.benesquivelmusic.daw.core.plugin.TunerPlugin;
 import com.benesquivelmusic.daw.core.plugin.builtin.midi.ArpeggiatorPlugin;
 import com.benesquivelmusic.daw.core.preset.ReflectivePresetSerializer;
 import com.benesquivelmusic.daw.core.project.DawProject;
+import com.benesquivelmusic.daw.core.project.ViewportState;
 import com.benesquivelmusic.daw.core.project.edit.NudgeSettings;
 import com.benesquivelmusic.daw.core.project.edit.NudgeUnit;
 import com.benesquivelmusic.daw.core.recording.ClickSound;
@@ -283,6 +284,7 @@ final class RoundTripInventoryProjects {
         mixerSnapshots(project, keys);
 
         project.setRippleMode(RippleMode.ALL_TRACKS);
+        project.setViewportState(new ViewportState(1.5625, 92, 356, 117.5));
         project.setNudgeSettings(new NudgeSettings(NudgeUnit.MILLISECONDS, 12.5));
         project.setLoudnessTarget(LoudnessTarget.APPLE_MUSIC);
         project.setActiveHrtfProfileName("KEMAR Large Pinna");

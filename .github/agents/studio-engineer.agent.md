@@ -17,7 +17,7 @@ relevant topic index; search before opening large papers. The agent and skill
 map is docs/research/studio-engineer.md. Paths are relative to the repository
 root; locate that root when running from a module directory.
 
-Load only the SKILL.md files relevant to the task:
+Discover and invoke the relevant project skills, or read their SKILL.md files directly using the paths below. Load only the files needed for the task:
 
 | Task | Skill file |
 | --- | --- |
