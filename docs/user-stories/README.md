@@ -420,6 +420,8 @@ Operationalises [`FAILURE_SURFACING_DESIGN_BOOK.md`](../design/FAILURE_SURFACING
 | 339 | [Production Notification Injection and Dialog-Dismissibility Conformance](339-production-notification-injection-and-dialog-conformance.md) | 🟠 High | Failure Surfacing |
 | 340 | [Insert-Chain Concurrency and Fault Eviction](340-insert-chain-concurrency-and-fault-eviction.md) | 🟠 High | Failure Surfacing |
 | 487 | [A Play During a Device-Loss Declaration Never Ends the Loss With No Stream Open](future/487-a-play-during-a-device-loss-declaration-never-ends-the-loss-with-no-stream-open.md) | 🟡 Medium | Failure Surfacing |
+| 494 | [An Insert Edit While the Transport Rolls Changes Only the Edited Channel, Without a Click](future/494-an-insert-edit-while-the-transport-rolls-changes-only-the-edited-channel-without-a-click.md) | 🟠 High | Failure Surfacing |
+| 495 | [The Audio Thread Reads a Channel's Sends, the Plugin Lanes and the Mixer's Channel Lists From Published Snapshots](future/495-the-audio-thread-reads-a-channels-sends-the-plugin-lanes-and-the-mixers-channel-lists-from-published-snapshots.md) | 🟡 Medium | Failure Surfacing |
 
 ### Interaction Completeness (every control real)
 

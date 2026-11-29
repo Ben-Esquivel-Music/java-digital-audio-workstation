@@ -58,6 +58,12 @@ These tests are binding acceptance criteria. They run headless, and none of them
 - What the code tells apart today: an `InsertSlot` has one bypass flag, which the user's bypass (`MixerChannel.setInsertBypassed`) and the plugin supervisor's fault path (`slot.setBypassed(true)` in `PluginInvocationSupervisor`) both set. `TrackFreezeService.freeze` renders the channel's effects chain (`channel.getEffectsChain()`), which holds only the slots that were not bypassed when `MixerChannel.rebuildEffectsChain` last ran, and reads neither that flag nor `ClapInsertEffect.isFaulted()`.
 - Cross-refs: story 337 (rulings E75 to E77 and E92; its Known limits); future stories 451, 452 and 456.
 
+## Note from Story 340
+
+Story 340's ruling R5 landed for the freeze only, the one offline render of a live chain the application runs. `EffectsChain.processOffline` calls each insert's own processor, not the live fault wrapper, and anything an insert's plugin throws in it, or in `InsertSlot.prepareParametersForOfflineRendering`, fails the render as an `InsertRenderException` naming the slot: the freeze fails with `Freeze failed: <slot> (<channel> / Insert <n>) had an error (<detail>). <track> was not frozen.`, nothing is frozen or stored in a cache it is given, and the live slot is not bypassed, counted or reported. An insert already faulted when the render begins is left out of it (the rebuilt chain no longer holds it, or the render passes it through), which this story's criterion 6 still rules. `RenderPipeline.renderOffline` still runs the live wrapper and the live parameter drain (`Mixer.drainInsertParameters` in its block loop), so a fault there still bypasses and reports the live slot. The Technical Notes' "one bypass flag" is no longer so: `InsertSlot.isFaulted()` tells a fault apart from the person's bypass, and quarantine no longer exists. CLAP latches, DSP failures, the cache and exports stay with this story.
+
+Story 340's Known limit that names this story, in full: a freeze of a track with an insert a fault has already bypassed renders without that insert and reports `Frozen: <track>`, as the track sounds live.
+
 ## Status
 
 - Deferred

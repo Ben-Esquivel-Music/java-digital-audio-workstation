@@ -3,12 +3,16 @@ package com.benesquivelmusic.daw.app.ui;
 import com.benesquivelmusic.daw.app.ui.vm.UndoHistoryDirtyBinder;
 import com.benesquivelmusic.daw.core.audio.AudioClip;
 import com.benesquivelmusic.daw.core.audio.AudioFormat;
+import com.benesquivelmusic.daw.core.mixer.InsertSlot;
+import com.benesquivelmusic.daw.core.plugin.PluginFault;
+import com.benesquivelmusic.daw.core.plugin.PluginInvocationSupervisor;
 import com.benesquivelmusic.daw.core.project.DawProject;
 import com.benesquivelmusic.daw.core.track.Track;
 import com.benesquivelmusic.daw.core.track.TrackFreezeService;
 import com.benesquivelmusic.daw.core.track.TrackType;
 import com.benesquivelmusic.daw.core.undo.UndoManager;
 import com.benesquivelmusic.daw.core.undo.UndoableAction;
+import com.benesquivelmusic.daw.sdk.audio.AudioProcessor;
 
 import javafx.application.Platform;
 import javafx.beans.value.ChangeListener;
@@ -20,10 +24,13 @@ import javafx.stage.Window;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Flow;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -218,6 +225,64 @@ class TrackFreezeControllerTest {
         } finally {
             binder.dispose();
         }
+    }
+
+    /**
+     * Story 340, ruling R5: an insert whose plugin throws partway through a
+     * freeze fails that freeze. The status names the insert, what it threw
+     * and the track; the track is not frozen and holds no rendered audio; the
+     * live insert is not bypassed and no fault is reported.
+     */
+    @Test
+    void aFreezeWhoseInsertThrowsMidRenderFailsAndLeavesTheLiveInsertAlone(@TempDir Path home) throws Exception {
+        Session session = new Session();
+        DawProject project = session.project.get();
+        Track vox = audioTrack(project, "Vox");
+        PluginInvocationSupervisor supervisor = new PluginInvocationSupervisor(home.resolve("plugin-faults.log"));
+        BlockingQueue<PluginFault> faults = new LinkedBlockingQueue<>();
+        supervisor.publisher().subscribe(new Flow.Subscriber<>() {
+            @Override public void onSubscribe(Flow.Subscription subscription) { subscription.request(Long.MAX_VALUE); }
+            @Override public void onNext(PluginFault fault) { faults.add(fault); }
+            @Override public void onError(Throwable failure) { }
+            @Override public void onComplete() { }
+        });
+        project.getMixer().setPluginSupervisor(supervisor);
+        InsertSlot crusher = new InsertSlot("Crusher", new ThrowsOnItsSecondBlock());
+        project.getMixerChannelForTrack(vox).addInsert(crusher);
+        try {
+            onFx(() -> session.controller.freezeTrack(vox));
+
+            assertThat(session.awaitStatus()).isEqualTo(
+                    "Freeze failed: Crusher (Vox / Insert 1) had an error (crushed mid-render). Vox was not frozen.");
+            assertThat(vox.isFrozen()).isFalse();
+            assertThat(vox.getFrozenAudioData()).as("no frozen audio").isNull();
+            assertThat(crusher.isBypassed()).as("the live insert still plays").isFalse();
+            assertThat(crusher.isFaulted()).isFalse();
+            // The supervisor drains one queue in order: a marker reported now arrives after any earlier fault.
+            supervisor.reportUiFault("marker", null, new IllegalStateException("marker"));
+            PluginFault first = faults.poll(STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            assertThat(first).isNotNull();
+            assertThat(first.source()).as("no fault was reported for the freeze").isEqualTo(PluginFault.Source.EDITOR);
+        } finally {
+            supervisor.close();
+        }
+    }
+
+    /** Processes its first block, and throws on the next. */
+    private static final class ThrowsOnItsSecondBlock implements AudioProcessor {
+        private final AtomicInteger blocks = new AtomicInteger();
+
+        @Override public void process(float[][] input, float[][] output, int frames) {
+            if (blocks.incrementAndGet() > 1) {
+                throw new IllegalStateException("crushed mid-render");
+            }
+            for (int lane = 0; lane < output.length; lane++) {
+                System.arraycopy(input[lane], 0, output[lane], 0, frames);
+            }
+        }
+        @Override public void reset() { }
+        @Override public int getInputChannelCount() { return 2; }
+        @Override public int getOutputChannelCount() { return 2; }
     }
 
     @Test

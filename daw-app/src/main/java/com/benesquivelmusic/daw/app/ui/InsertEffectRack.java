@@ -399,7 +399,10 @@ public final class InsertEffectRack extends VBox {
             } else {
                 channel.setInsertBypassed(slotIndex, newBypassed);
             }
-            bypassBtn.setStyle(bypassButtonStyle(active));
+            // A faulted plugin whose reset threw stays bypassed: the toggle flips back
+            // (story 340, ruling R4a).
+            bypassBtn.setSelected(!slot.isBypassed());
+            bypassBtn.setStyle(bypassButtonStyle(!slot.isBypassed()));
         });
 
         // Effect name label

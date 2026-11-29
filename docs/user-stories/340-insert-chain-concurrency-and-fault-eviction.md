@@ -68,3 +68,78 @@ On the audio thread, `InsertSlot.drainParametersToAudio` passes changed paramete
 ## Note from Story 338
 
 Story 338 was built before story 339, by its manager's decision, so Book 4's order became 313, 336, 337, 338, 339, 340 rather than the one this story's Technical Notes give. Nothing in this story's scope changed: story 338 added no RT-generation slot, and the Failure Surfacing book's §5.3 RT-generation row still has no producer.
+
+## Resolution
+
+**What the owner can now do.** In any project, a third-party insert that throws on the audio thread no longer stops playback or recording, and a freeze whose insert throws during its render fails and names it. The repository ships no plugin that throws; build one against `daw-sdk` whose `process()` throws.
+
+By-hand check (owner-only: it starts the application):
+1. `mvn clean package -DskipTests`, then `& ".\daw-app\target\daw-runtime\bin\daw.bat"`.
+2. Open or create a project, install the plugin (Plugins > Plugin Manager…), add it as a track's second insert, press Play: after at most one silent block the channel sounds on without it, and an ERROR toast reads `<plugin> (<channel> / Insert 2) was bypassed after an error.`
+3. Its Open Fault Log, then Re-enable plugin: the next throw toasts `… — 2 errors from this plugin this session.`
+4. Without the plugin, in an opened project: bypassing, un-bypassing, undoing and redoing a built-in insert and Tracks > Freeze Focused Track behave as before, with no toast.
+
+**What was built.**
+- *Supervision:* `MainController.superviseProjectPlugins` gives the startup project and every project `replacePluginProject` installs the window's supervisor.
+- *Any `Throwable`:* caught by `InsertSlot.drainParametersToAudio`, the supervisor's wrapper and the `plugin-fault-drain` loop.
+- *One state:* `InsertSlot` keeps bypass and fault as one enum `BypassState`; `setBypassed(false)` clears a fault. The parameter drain, `ReflectiveParameterBinder.apply` and `RenderPipeline`'s plugin-lane loop skip a faulted slot.
+- *Re-enable:* `PluginInvocationSupervisor.reenable(InsertSlot)` resets a faulted slot's processor, then un-bypasses, rebuilds and publishes `PluginReenabled`; a throwing reset queues a `RESTART` fault instead. `MixerChannel.setInsertBypassed(i, false)` on a supervised faulted slot calls only `reenable`.
+- *Naming:* `InsertLocation` (`InsertSlot.location()`) labels `<slot> (<channel> / Insert <n>)`, counting all inserts from 1. `PluginFault` gains `location`, `source` and `fatal`; `~/.daw/plugin-faults.log` lines gain `"slot"`, `"channel"`, `"insert"`, `"source"`.
+- *Toasts and log:* `PluginFaultUiController` toasts an audio fault only while its slot is in its channel and faulted, a re-enable only while the slot is back, an editor's fault always (WARNING); `PluginFaultLogDialog` draws each row's button from the slot.
+- *Freeze:* `EffectsChain.processOffline` and `InsertSlot.prepareParametersForOfflineRendering` rethrow anything as `InsertRenderException`; `TrackFreezeController` names the insert.
+- *Editor texts and lock:* `PluginEditorSession` names classes by the now public `PluginResolution.FailedToLoad.className(Class<?>)`; the key `editor.frame.fault.bannerFormat.kept` serves the phases whose body is kept. `MixerChannel.prepareEffectsChain` is `synchronized`.
+
+**What differs from the story text.**
+- Stories 318, 320, 321 and 334 built the copy-on-write chain, build-then-swap, dispose-after-quiesce, the `MixerView.refresh()` split and the off-FX install load; existing tests cover their Goals — Tests: `EffectsChainTest`, `RealTimeSafeContractTest` (no mutable-collection clause, story 495), `PluginRetirementTest`, `AutomationRetirementTest`, `SidechainGraphContractTest`, `MixerRetiredChannelLifetimeTest`, `PluginGraphResourceLifecycleTest`, `PluginInstallThreadingTest`, `PluginInstallPanelHostTest`.
+- No RT generation on the health record (M1); no quarantine (M3); "Clear quarantine" is Re-enable plugin (R4a, R4c).
+- Added: R5's failing freeze, the toasts' Open Fault Log, the kept-body banner text, automation skipping a faulted slot.
+- The Notes' tests: `InstalledProjectPluginsAreSupervisedTest`, `FaultedInsertTest` (through the mixer, not the pump), `EditorFaultHarnessShowsBannerTest`; an unreadable simple name is untested.
+
+**Rulings** (R: studio engineer; M: manager).
+- R1: `process` fault: one silent block, then dry; parameter-drain fault: dry from that block.
+- R3: toast names slot, channel, insert, not plugin id or exception class; ERROR after eviction.
+- R4a: re-enable resets first, no render inside; failed reset: still bypassed, counted, row, toast.
+- R4b: a re-enable is announced at INFO, whatever the route, after the rebuild swap.
+- R4c: rack, editor, undo, redo, recall and log un-bypasses re-enable faulted slots; user bypass unchanged.
+- R4d: nothing refuses a re-enable at any count; re-enabling never resets the count.
+- R4e: a re-enable during a take needs no confirmation and is never refused.
+- R5: a freeze's plugin fault fails it: nothing frozen or written, live session untouched.
+- R7: audio and restart faults whose slot left the graph get no toast or row.
+- R12a: while faulted, no audio-thread process, parameter or automation call; one toast, row, count each.
+- R12b: log rows name the insert, offering Re-enable plugin only while the slot is faulted.
+- M1: per-chain quiesce generation, no lane field: offline consumers and abandoned pumps have no lane.
+- M2: bypass and fault share one volatile field, one store per writer.
+- M3: quarantine deleted in core too; fault count per plugin id per session, never reset.
+
+**Known limits.**
+- Insert edits, evictions and re-enables while rolling: clicks, every compensated channel briefly drops out, playback jumps, gaps in instrument takes (story 494).
+- An armed instrument track records post-insert: a fault is in the take from its block on, unmarked (silence if the instrument faulted).
+- An unsupervised mixer (tests, headless tools): a process() throw fails the block (audio.render); a parameter throw bypasses silently.
+- The rack shows faults as bypasses; Re-enable un-bypasses an already-bypassed insert whose parameter failed (story 416).
+- A removed insert's plugin stays loaded, for undo, until its project closes.
+- Constrain Delay Compensation's restore un-bypasses an insert parameter-faulted meanwhile, with no reset or notice, back at its channel's next insert edit.
+- A throwing eviction rebuild passes the insert through with no toast, row, fault-log line or count (story 432).
+- No menu entry opens the Plugin Fault Log, only fault toasts and editor fault banners.
+- Freezing while streaming runs the live chain on FX and audio threads at once (story 356); freezes omit faulted inserts (story 454).
+- A batch freeze stops at a failing track: earlier tracks stay frozen without undo, later ones skipped (story 356).
+- Log-row buttons redraw only on a fault, re-enable or click; a deleted track's row still offers Re-enable plugin, whose click announces re-enabled.
+- Re-enable runs `reset()` on the FX thread: a slow or hung reset stalls the window; audio plays on.
+- A reset's JVM error toasts "could not be re-enabled" without save-and-restart advice; a failed rack re-enable's undo entry does nothing.
+- After re-enable, the parameter whose setter threw keeps its old value; its control shows the rejected one until moved.
+- Plugin-lane automation's setter has no fault catch (no producer); `getDescriptor` runs on the FX thread; blocking constructors disable the rack uncancellably.
+- The audio thread reads sends, plugin lanes and the mixer's channel lists from mutable collections (story 495; binder's map: story 450).
+
+## Verification
+
+Both pairs ran after the last code or test change (19:20:26, 2026-11-28), ending 19:22:10, 19:23:40, 20:03:38, 20:04:26.
+- `mvn -B -o -pl daw-core -am test -DskipNativeBuild=true -Dsurefire.failIfNoSpecifiedTests=false "-Dtest=FaultedInsertTest,EffectsChainTest,PluginRetirementTest,AutomationRetirementTest,MixerRetiredChannelLifetimeTest,SidechainGraphContractTest,RealTimeSafeContractTest,MixerChannelFaultIntegrationTest,PluginInvocationSupervisorTest,PluginInvocationSupervisorUiFaultTest,PluginFaultTest,InsertSlotTest,MixerChannelTest,MixerTest,MasteringLatencyCompensationTest,TrackFreezeServiceTest,FreezeTrackActionTest,PreparedPluginSignalPathTest,ReflectiveParameterBinderTest,LivePluginDelayCompensationTest,OfflineParameterPreparationTest,StemExporterTest,AnalyzerInsertPersistenceTest,MixedInsertChainPersistenceTest,OfflineInsertPersistenceTest,PluginInsertDescriptorPersistenceTest,ProjectRoundTripInventoryTest,ProjectSerializationRoundTripTest,MetronomePluginTest,PluginGraphLivenessTest"`: exit 0, 59.997 s; daw-core 675 tests, 0 failures, 0 errors, 0 skipped; daw-sdk 4, 0 failures.
+- `mvn -B -o -pl daw-app -am test -DskipNativeBuild=true -Dsurefire.failIfNoSpecifiedTests=false "-Dtest=InstalledProjectPluginsAreSupervisedTest,PluginFaultToastAndLogTest,PluginEditsAreRefusedWhileProjectActionsAreNotAllowedTest,ExitWiringSourceTest,CloseProjectResetsToUntitledTest,SourcePinnedWiringTest,EditorFaultHarnessShowsBannerTest,PluginInstallThreadingTest,PluginInstallPanelHostTest,PluginGraphResourceLifecycleTest,InsertEffectRackTest,TrackFreezeControllerTest,NotificationBarSinkTest,ReopenedMetronomePluginTest"`: exit 0, 1:05 min; daw-app 100 tests, 0 failures, 0 errors, 0 skipped.
+- Slow Windows-only-path classes:
+  - `mvn -B -o -pl daw-core -am test -DskipNativeBuild=true -Dsurefire.failIfNoSpecifiedTests=false "-Dtest=AtomicFileWriterTest,OwnRetiringLockReopenTest,ProjectFileSymbolicLinkTest,ProjectRelativePersistenceContractTest,SaveAsCopiesTheProjectTest,JournalSessionRecoveryTest,TakeRecoveryAfterJvmKillContractTest,TakeRecoveryTest,AsioFormatChangeShimTest"`: exit 0, 49.906 s; daw-core 176 tests, 0 failures, 0 errors, 10 skipped (9 assume POSIX permissions, 1 Windows-disabled); daw-sdk 21, 0 failures, 0 errors, 2 skipped (no `asioshim.dll`).
+  - `mvn -B -o -pl daw-app -am test -DskipNativeBuild=true -Dsurefire.failIfNoSpecifiedTests=false "-Dtest=ActiveProjectAliasTest,EveryOpenDoorRunsRecoveryFirstTest"`: exit 0, 23.143 s; daw-app 39 tests, 0 failures, 0 errors, 0 skipped.
+- New classes, each under 1.5 s: `FaultedInsertTest` 8 tests in 0.083 s, `PluginFaultToastAndLogTest` 5 in 0.254 s, `InstalledProjectPluginsAreSupervisedTest` 1 in 0.022 s.
+- Deleted: quarantine and id-only re-enable tests (`PluginInvocationSupervisorTest`, `PluginInvocationSupervisorUiFaultTest`) and one `quarantined()` assertion.
+- No full local run, WSL run or owner-only test.
+- Not verified: fault/un-bypass races, drain-thread survival of a throwing throwable, the rack toggle's flip-back without an undo manager.
+
+Left for the owner: the commit, push, CI run on `ubuntu-latest` and by-hand check.

@@ -48,6 +48,10 @@ These tests are binding acceptance criteria. They run headless, and none of them
 - Skills: `dawg-annotations-reflection` "## 2. The eight reflection consumers" (row 4, the binder, "the only reflection consumer that runs on the audio thread"); `research-daw` "### Architectural Patterns (5 Key Lessons)", item 3.
 - Cross-refs: story 337 (rulings E28, E30 and E46, and its Resolution's "Deferred" list), story 340 (the insert chain's snapshot).
 
+## Note from Story 340
+
+Story 340 changed only which bindings `ReflectiveParameterBinder.apply` uses: each `ParameterBinding` now holds its `InsertSlot`, and the binding of a faulted insert is skipped on every thread until the insert is re-enabled (story 340, ruling R12a). `byChannel` and its writers are unchanged. Future story 495 takes the other collections the audio thread reads while other threads change them: a channel's sends, the plugin lanes and the mixer's channel lists.
+
 ## Status
 
 - Deferred

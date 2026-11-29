@@ -1,8 +1,10 @@
 package com.benesquivelmusic.daw.app.ui;
 
 import com.benesquivelmusic.daw.app.ui.marshal.FxDispatcher;
+import com.benesquivelmusic.daw.core.mixer.InsertSlot;
 import com.benesquivelmusic.daw.core.plugin.PluginFault;
 import com.benesquivelmusic.daw.core.plugin.PluginInvocationSupervisor;
+import com.benesquivelmusic.daw.core.plugin.PluginReenabled;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
@@ -23,13 +25,27 @@ import java.time.format.DateTimeFormatter;
 import java.util.Objects;
 import java.util.concurrent.Flow;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /**
  * Non-modal window that lists {@link PluginFault} events, each with an
- * expandable stack trace and a "Re-enable" button.
+ * expandable stack trace and, for an insert's fault, a button that shows the
+ * insert's state now.
  *
  * <p>The dialog subscribes to {@link PluginInvocationSupervisor#publisher()}
- * and marshals incoming events onto the JavaFX application thread.</p>
+ * and {@link PluginInvocationSupervisor#reenabled()} and marshals incoming
+ * events onto the JavaFX application thread. A row names the insert by its
+ * name, channel and position (story 340, ruling R12b). An audio or restart
+ * fault whose insert is no longer among its own channel's inserts when it
+ * reaches the FX thread gets no row (ruling R7). A row's button is read from
+ * its insert each time the list is drawn, which is on a new fault, on a
+ * re-enable, and on a click of a button that the edit gate allows, so every
+ * row of an insert follows it whichever route re-enabled it: "Re-enable
+ * plugin" while a fault holds it bypassed, "Re-enabled" once it runs again,
+ * "Plugin removed" once it left its channel; an editor's row has no button.
+ * Removing an insert or opening another project draws nothing, so a row can
+ * show "Re-enable plugin" for a removed insert until the next draw; its
+ * click then re-enables nothing and shows "Plugin removed".</p>
  *
  * <p>With the window's edit gate ({@code MainController.projectActionsAllowed()}),
  * a row's Re-enable is refused while the gate says no, whatever raised it:
@@ -45,9 +61,11 @@ public final class PluginFaultLogDialog {
 
     private final Stage stage;
     private final ObservableList<FaultRow> rows = FXCollections.observableArrayList();
+    private final ListView<FaultRow> list = new ListView<>(rows);
     private final PluginInvocationSupervisor supervisor;
     private final BooleanSupplier projectActionsAllowed;
-    private final FaultSubscriber subscriber = new FaultSubscriber();
+    private final EventSubscriber<PluginFault> faultSubscriber = new EventSubscriber<>(this::addFault);
+    private final EventSubscriber<PluginReenabled> reenabledSubscriber = new EventSubscriber<>(_ -> list.refresh());
 
     /**
      * @param supervisor            the supervisor whose faults the log lists
@@ -62,7 +80,6 @@ public final class PluginFaultLogDialog {
         stage.setTitle("Plugin Fault Log");
         stage.initModality(Modality.NONE);
 
-        ListView<FaultRow> list = new ListView<>(rows);
         list.setCellFactory(_ -> new FaultCell());
         list.setPlaceholder(new Label("No plugin faults recorded this session."));
 
@@ -81,10 +98,11 @@ public final class PluginFaultLogDialog {
         root.setPadding(new Insets(8));
         stage.setScene(new Scene(root, 720, 480));
 
-        // Keep the subscription for the lifetime of this dialog instance so
+        // Keep the subscriptions for the lifetime of this dialog instance so
         // the same dialog can be hidden and shown again via showDialog()
         // without losing fault events. Cleanup is handled by close().
-        supervisor.publisher().subscribe(subscriber);
+        supervisor.publisher().subscribe(faultSubscriber);
+        supervisor.reenabled().subscribe(reenabledSubscriber);
     }
 
     /** Brings the dialog to the front, creating/showing the stage as needed. */
@@ -97,19 +115,59 @@ public final class PluginFaultLogDialog {
     }
 
     /**
-     * Closes the dialog stage and cancels the fault subscription so the
-     * publisher does not retain a reference to this instance after close.
+     * Closes the dialog stage and cancels the subscriptions so the
+     * publishers do not retain a reference to this instance after close.
      */
     public void close() {
-        subscriber.cancel();
+        faultSubscriber.cancel();
+        reenabledSubscriber.cancel();
         stage.close();
+    }
+
+    /** FX thread: a row for {@code fault}, unless it is an insert's and the insert has left the graph. */
+    private void addFault(PluginFault fault) {
+        if (fault.source() != PluginFault.Source.EDITOR
+                && (fault.slot() == null || !fault.slot().isInGraph())) {
+            return;
+        }
+        rows.addFirst(new FaultRow(fault));
+        list.refresh();
+    }
+
+    private static String header(PluginFault fault) {
+        String when = fault.clock() == null ? "" : TIME.format(fault.clock());
+        String subject = fault.source() == PluginFault.Source.EDITOR
+                ? fault.location().slotName() + " editor"
+                : fault.location().label();
+        return when + " — " + subject + " — "
+                + fault.exceptionClass() + (fault.message() == null ? "" : ": " + fault.message());
+    }
+
+    /** The button as the row's insert is now. */
+    private static void showInsertState(Button button, InsertSlot slot) {
+        if (!slot.isInGraph()) {
+            button.setText("Plugin removed");
+            button.setDisable(true);
+        } else if (slot.isFaulted()) {
+            button.setText("Re-enable plugin");
+            button.setDisable(false);
+        } else {
+            button.setText("Re-enabled");
+            button.setDisable(true);
+        }
     }
 
     private record FaultRow(PluginFault fault) {
     }
 
-    private final class FaultSubscriber implements Flow.Subscriber<PluginFault> {
+    /** Hands each event to the FX thread. */
+    private static final class EventSubscriber<T> implements Flow.Subscriber<T> {
+        private final Consumer<T> onFx;
         private volatile Flow.Subscription subscription;
+
+        EventSubscriber(Consumer<T> onFx) {
+            this.onFx = onFx;
+        }
 
         @Override
         public void onSubscribe(Flow.Subscription subscription) {
@@ -118,8 +176,8 @@ public final class PluginFaultLogDialog {
         }
 
         @Override
-        public void onNext(PluginFault item) {
-            FxDispatcher.runOnFx(() -> rows.addFirst(new FaultRow(item)));
+        public void onNext(T item) {
+            FxDispatcher.runOnFx(() -> onFx.accept(item));
         }
 
         @Override
@@ -142,6 +200,23 @@ public final class PluginFaultLogDialog {
 
     private final class FaultCell extends ListCell<FaultRow> {
 
+        private final Button reenable = new Button();
+
+        FaultCell() {
+            reenable.setOnAction(_ -> {
+                FaultRow row = getItem();
+                if (row == null || !projectActionsAllowed.getAsBoolean()) {
+                    return;
+                }
+                InsertSlot slot = row.fault().slot();
+                if (slot.isInGraph() && slot.isFaulted()) {
+                    supervisor.reenable(slot);
+                }
+                showInsertState(reenable, slot);
+                list.refresh();
+            });
+        }
+
         @Override
         protected void updateItem(FaultRow row, boolean empty) {
             super.updateItem(row, empty);
@@ -152,11 +227,7 @@ public final class PluginFaultLogDialog {
             }
             PluginFault f = row.fault();
 
-            String when = f.clock() == null ? "" : TIME.format(f.clock());
-            Label header = new Label(
-                    when + "  —  " + f.pluginId() + "  —  "
-                            + f.exceptionClass() + (f.message() == null ? "" : ": " + f.message())
-                            + (f.quarantined() ? "  [QUARANTINED]" : ""));
+            Label header = new Label(header(f));
             header.setWrapText(true);
             header.getStyleClass().add("plugin-fault-header");
 
@@ -168,26 +239,13 @@ public final class PluginFaultLogDialog {
             TitledPane details = new TitledPane("Stack trace", stack);
             details.setExpanded(false);
 
-            Button reenable = new Button("Re-enable plugin");
-            reenable.setDisable(f.slot() == null || !f.slot().isInGraph());
-            reenable.setOnAction(_ -> {
-                if (!projectActionsAllowed.getAsBoolean()) {
-                    return;
-                }
-                if (!f.slot().isInGraph()) {
-                    reenable.setText("Plugin removed");
-                    reenable.setDisable(true);
-                    return;
-                }
-                supervisor.reenable(f.slot());
-                reenable.setText("Re-enabled");
-                reenable.setDisable(true);
-            });
-
-            HBox actions = new HBox(6, reenable);
-            actions.setPadding(new Insets(4, 0, 0, 0));
-
-            VBox body = new VBox(4, header, details, actions);
+            VBox body = new VBox(4, header, details);
+            if (f.source() != PluginFault.Source.EDITOR && f.slot() != null) {
+                showInsertState(reenable, f.slot());
+                HBox actions = new HBox(6, reenable);
+                actions.setPadding(new Insets(4, 0, 0, 0));
+                body.getChildren().add(actions);
+            }
             body.setPadding(new Insets(6));
             setText(null);
             setGraphic(body);

@@ -435,10 +435,13 @@ public final class MixerChannel {
      * It is therefore called unconditionally — an empty chain must learn the
      * dimensions too, or the first insert added to it would have none.</p>
      *
+     * <p>Holds the channel's monitor, as a rebuild does: the plugin-fault
+     * drain thread rebuilds the chain while an engine start prepares it.</p>
+     *
      * @param audioChannels the number of audio channels (e.g., 2 for stereo)
      * @param blockSize     the number of sample frames per processing block
      */
-    public void prepareEffectsChain(int audioChannels, int blockSize) {
+    public synchronized void prepareEffectsChain(int audioChannels, int blockSize) {
         if (audioChannels > 0 && blockSize > 0) {
             effectsChain.allocateIntermediateBuffers(audioChannels, blockSize);
             effectsChain.allocateIntermediateDoubleBuffers(audioChannels, blockSize);
@@ -576,11 +579,24 @@ public final class MixerChannel {
      * Sets the bypass state of the insert slot at the specified index and
      * updates the effects chain accordingly.
      *
+     * <p>Un-bypassing a slot a fault bypassed, on a channel with a plugin
+     * supervisor, re-enables it through
+     * {@link PluginInvocationSupervisor#reenable(InsertSlot)}: the plugin is
+     * reset first, and stays bypassed if its reset throws. The rack's toggle,
+     * an editor's bypass and the undo of a bypass edit all come here, so a
+     * faulted plugin has one recovery path (story 340, ruling R4c).</p>
+     *
      * @param index    the index of the insert slot
      * @param bypassed {@code true} to bypass the insert
      */
     public synchronized void setInsertBypassed(int index, boolean bypassed) {
-        insertSlots.get(index).setBypassed(bypassed);
+        InsertSlot slot = insertSlots.get(index);
+        PluginInvocationSupervisor supervisor = pluginSupervisor;
+        if (!bypassed && supervisor != null && slot.isFaulted()) {
+            supervisor.reenable(slot);
+            return;
+        }
+        slot.setBypassed(bypassed);
         rebuildEffectsChain();
     }
 

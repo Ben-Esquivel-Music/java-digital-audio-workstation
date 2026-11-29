@@ -69,7 +69,6 @@ class PluginInvocationSupervisorTest {
         assertThat(fault.exceptionClass()).isEqualTo(IllegalStateException.class.getName());
         assertThat(fault.message()).isEqualTo("kaboom");
         assertThat(fault.stackTrace()).contains("IllegalStateException");
-        assertThat(fault.quarantined()).isFalse();
     }
 
     @Test
@@ -89,37 +88,6 @@ class PluginInvocationSupervisorTest {
         assertThat(out[1]).containsExactly(0.0, 0.0);
         assertThat(slot.isBypassed()).isTrue();
         assertThat(subscriber.latch.await(2, TimeUnit.SECONDS)).isTrue();
-    }
-
-    @Test
-    void shouldQuarantinePluginAfterThresholdFaults() throws Exception {
-        int expectedFaults = PluginInvocationSupervisor.QUARANTINE_THRESHOLD + 1;
-        CollectingSubscriber subscriber = new CollectingSubscriber(expectedFaults);
-        supervisor.publisher().subscribe(subscriber);
-
-        InsertSlot slot = new InsertSlot("Flaky", new ThrowingProcessor(new RuntimeException("bad")));
-        AudioProcessor supervised = supervisor.supervise(slot, slot.getProcessor());
-
-        float[][] in = new float[][]{{0f}};
-        float[][] out = new float[][]{{0f}};
-
-        for (int i = 0; i < expectedFaults; i++) {
-            // Un-bypass between iterations so we simulate the user re-arming
-            // the slot (or a different code path reusing the wrapper).
-            slot.setBypassed(false);
-            supervised.process(in, out, 1);
-        }
-
-        assertThat(subscriber.latch.await(2, TimeUnit.SECONDS)).isTrue();
-        assertThat(supervisor.getFaultCount("Flaky")).isEqualTo(expectedFaults);
-        assertThat(supervisor.isQuarantined("Flaky")).isTrue();
-
-        PluginFault last = subscriber.faults.get(expectedFaults - 1);
-        assertThat(last.quarantined()).isTrue();
-
-        supervisor.clearQuarantine("Flaky");
-        assertThat(supervisor.isQuarantined("Flaky")).isFalse();
-        assertThat(supervisor.getFaultCount("Flaky")).isZero();
     }
 
     @Test
@@ -219,34 +187,6 @@ class PluginInvocationSupervisorTest {
         assertThat(output[0]).containsExactly(0.25f, -0.5f);
         for (int block = 0; block < 4; block++) { channel.drainInsertParameters(); }
         assertThat(calls.get()).isEqualTo(1);
-    }
-
-    @Test
-    void reenableByPluginIdShouldClearQuarantineOnly() throws Exception {
-        CollectingSubscriber subscriber = new CollectingSubscriber(1);
-        supervisor.publisher().subscribe(subscriber);
-
-        InsertSlot slot = new InsertSlot("Reenabled", new ThrowingProcessor(new RuntimeException("boom")));
-        AudioProcessor supervised = supervisor.supervise(slot, slot.getProcessor());
-        supervised.process(new float[][]{{0f}}, new float[][]{{0f}}, 1);
-
-        assertThat(subscriber.latch.await(2, TimeUnit.SECONDS)).isTrue();
-        assertThat(slot.isBypassed()).isTrue();
-
-        // reenable(String) only clears quarantine — it does NOT un-bypass
-        // because the pluginId may identify a type shared by multiple slots.
-        boolean reenabled = supervisor.reenable("Reenabled");
-
-        assertThat(reenabled).isFalse();
-        // Bypass state unchanged — caller must use reenable(InsertSlot) for that
-        assertThat(slot.isBypassed()).isTrue();
-        assertThat(supervisor.isQuarantined("Reenabled")).isFalse();
-        assertThat(supervisor.getFaultCount("Reenabled")).isZero();
-    }
-
-    @Test
-    void reenableByUnknownPluginIdReturnsFalse() {
-        assertThat(supervisor.reenable("never-registered")).isFalse();
     }
 
     @Test

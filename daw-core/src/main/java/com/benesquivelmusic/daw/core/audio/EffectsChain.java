@@ -5,6 +5,7 @@ import com.benesquivelmusic.daw.core.metering.InsertTapPair;
 import com.benesquivelmusic.daw.core.metering.LevelTapSlot;
 import com.benesquivelmusic.daw.core.metering.SampleBlockRing;
 import com.benesquivelmusic.daw.core.metering.TapSnapshot;
+import com.benesquivelmusic.daw.core.mixer.InsertRenderException;
 import com.benesquivelmusic.daw.core.mixer.InsertSlot;
 import com.benesquivelmusic.daw.sdk.annotation.RealTimeSafe;
 import com.benesquivelmusic.daw.sdk.audio.AudioProcessor;
@@ -409,9 +410,16 @@ public final class EffectsChain {
      * The caller must own the processors exclusively for the duration of this call,
      * just as with {@link #process(float[][], float[][], int)}.
      *
+     * <p>An insert runs its slot's own processor, not the live chain's fault
+     * wrapper: whatever its plugin throws — or its parameter application —
+     * fails this render as an {@link InsertRenderException}, and the live slot
+     * is not bypassed, counted or reported (story 340, ruling R5). A bypassed
+     * slot passes its input through.</p>
+     *
      * @param inputBuffer input audio data {@code [channel][frame]}
      * @param outputBuffer output audio data {@code [channel][frame]}
      * @param numFrames number of frames in the offline render
+     * @throws InsertRenderException when an insert's plugin throws
      */
     public void processOffline(float[][] inputBuffer, float[][] outputBuffer, int numFrames) {
         Objects.requireNonNull(inputBuffer, "inputBuffer must not be null");
@@ -428,15 +436,15 @@ public final class EffectsChain {
                 copyBuffer(inputBuffer, outputBuffer, numFrames);
                 return;
             }
-            Snapshot captured = snapshot;
-            prepareOfflineParameters(captured.links());
+            Link[] links = offlineLinks(snapshot.links());
+            prepareOfflineParameters(links);
             int blockFrames = Math.min(numFrames,
                     bufferFrames > 0 ? bufferFrames : DEFAULT_OFFLINE_BLOCK_FRAMES);
             float[][] blockInput = new float[inputBuffer.length][blockFrames];
             float[][] blockOutput = new float[outputBuffer.length][blockFrames];
-            float[][][] scratch = new float[Math.max(captured.links().length - 1, 0)]
+            float[][][] scratch = new float[Math.max(links.length - 1, 0)]
                     [outputBuffer.length][blockFrames];
-            Snapshot offline = new Snapshot(captured.links(), scratch, null);
+            Snapshot offline = new Snapshot(links, scratch, null);
             for (int offset = 0; offset < numFrames;) {
                 int frames = Math.min(blockFrames, numFrames - offset);
                 for (int channel = 0; channel < inputBuffer.length; channel++) {
@@ -530,6 +538,51 @@ public final class EffectsChain {
             if (chain[i].tag() instanceof InsertSlot slot) {
                 slot.drainParametersToAudio();
             }
+        }
+    }
+
+    /** The live links with each insert's own processor in place of what the live chain runs. */
+    private static Link[] offlineLinks(Link[] live) {
+        Link[] offline = new Link[live.length];
+        for (int i = 0; i < live.length; i++) {
+            offline[i] = live[i].tag() instanceof InsertSlot slot
+                    ? new Link(new OfflineInsert(slot), slot)
+                    : live[i];
+        }
+        return offline;
+    }
+
+    /** An insert's own processor in an offline render: what it throws fails the render, naming the insert. */
+    private static final class OfflineInsert implements AudioProcessor {
+
+        private final InsertSlot slot;
+
+        OfflineInsert(InsertSlot slot) {
+            this.slot = slot;
+        }
+
+        @Override
+        public void process(float[][] inputBuffer, float[][] outputBuffer, int numFrames) {
+            try {
+                slot.getProcessor().process(inputBuffer, outputBuffer, numFrames);
+            } catch (Throwable failure) {
+                throw new InsertRenderException(slot, failure);
+            }
+        }
+
+        @Override
+        public void reset() {
+            slot.getProcessor().reset();
+        }
+
+        @Override
+        public int getInputChannelCount() {
+            return slot.getProcessor().getInputChannelCount();
+        }
+
+        @Override
+        public int getOutputChannelCount() {
+            return slot.getProcessor().getOutputChannelCount();
         }
     }
 

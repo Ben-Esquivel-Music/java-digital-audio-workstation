@@ -46,8 +46,15 @@ public final class InsertSlot {
     private MixerChannel owner;
     private final boolean instrument;
     private com.benesquivelmusic.daw.core.plugin.PluginInvocationSupervisor supervisor;
-    private boolean parameterFaulted;
-    private volatile boolean bypassed;
+    /** Not bypassed, bypassed, or bypassed by a fault and not re-enabled since. */
+    private enum BypassState { ACTIVE, BYPASSED, FAULTED }
+    /**
+     * Bypass and fault in one field, and each writer makes one store: a fault
+     * on the audio thread that races an un-bypass leaves the slot faulted and
+     * bypassed, or not bypassed and not faulted, never faulted while its
+     * plugin runs (story 340, ruling R12a).
+     */
+    private volatile BypassState bypassState = BypassState.ACTIVE;
     private volatile boolean expensive;
     private volatile MixerChannel sidechainSource;
     /** Why the slot is offline and what its file saved; {@code null} for a working slot. */
@@ -143,7 +150,6 @@ public final class InsertSlot {
             }
         }
         parameterBinding = bindParameters(parameterStore);
-        this.bypassed = false;
         // Story 129 (UI): mark long-tail / oversampled / convolution
         // built-in DSP "expensive" by default so the BypassExpensive
         // degradation policy has sensible candidates without the user
@@ -275,34 +281,102 @@ public final class InsertSlot {
         return lastPluginState.clone();
     }
 
+    /**
+     * Applies the parameter writes pending in the {@linkplain #getParameterStore()
+     * store} to the plugin, on the audio thread. A faulted slot's plugin is not
+     * called: its pending writes stay in the store until a re-enable (story
+     * 340, ruling R12a). Whatever the plugin throws faults the slot.
+     */
     @RealTimeSafe
     public void drainParametersToAudio() {
-        if (parameterFaulted) { return; }
+        if (bypassState == BypassState.FAULTED) { return; }
         try {
-            ParameterBinding binding = parameterBinding;
-            binding.store().drainToAudio(binding.sink());
-            if (processor instanceof com.benesquivelmusic.daw.core.dsp.PreparedParameterProcessor prepared) {
-                prepared.applyPreparedParameters();
-            }
-        } catch (RuntimeException | Error failure) {
-            parameterFaulted = true;
-            if (supervisor != null) {
-                supervisor.reportAudioFault(this, failure);
+            applyPendingParameters();
+        } catch (Throwable failure) {
+            com.benesquivelmusic.daw.core.plugin.PluginInvocationSupervisor current = supervisor;
+            if (current != null) {
+                current.reportAudioFault(this, failure);
             } else {
-                setBypassed(true);
+                markFaulted();
             }
         }
+    }
+
+    private void applyPendingParameters() {
+        ParameterBinding binding = parameterBinding;
+        binding.store().drainToAudio(binding.sink());
+        if (processor instanceof com.benesquivelmusic.daw.core.dsp.PreparedParameterProcessor prepared) {
+            prepared.applyPreparedParameters();
+        }
+    }
+
+    /**
+     * Bypasses this slot after a fault in its plugin's code, unless a fault
+     * already bypassed it and it has not been re-enabled since. Callable on the
+     * audio thread; allocates nothing.
+     *
+     * @return {@code true} when this call faulted the slot, {@code false} when
+     *         it was already faulted — one fault is reported once
+     */
+    @RealTimeSafe
+    public boolean markFaulted() {
+        if (bypassState == BypassState.FAULTED) {
+            return false;
+        }
+        bypassState = BypassState.FAULTED;
+        notifyMetronome(true);
+        return true;
+    }
+
+    /**
+     * Whether a fault bypassed this slot and it has not been re-enabled since.
+     *
+     * @return {@code true} while the slot is faulted; it is then also bypassed
+     */
+    public boolean isFaulted() {
+        return bypassState == BypassState.FAULTED;
+    }
+
+    /**
+     * Where this slot sits now: its channel and its 1-based position among all
+     * the channel's inserts, or no position when it is in no channel.
+     *
+     * @return the location
+     */
+    public InsertLocation location() {
+        MixerChannel channel = owner;
+        if (channel != null) {
+            int index = channel.getInsertSlots().indexOf(this);
+            if (index >= 0) {
+                String channelName = channel.getName();
+                return new InsertLocation(name, channelName == null ? "" : channelName, index + 1);
+            }
+        }
+        return InsertLocation.unplaced(name);
     }
 
     public boolean isInstrument() {
         return instrument;
     }
 
-    /** Resolves pending controls and expensive DSP state before offline rendering begins. */
+    /**
+     * Resolves pending controls and expensive DSP state before offline
+     * rendering begins. A faulted slot is skipped. What the plugin throws
+     * fails the render and leaves the live slot as it is (story 340, ruling R5).
+     *
+     * @throws InsertRenderException when the plugin throws
+     */
     public void prepareParametersForOfflineRendering() {
-        drainParametersToAudio();
-        if (processor instanceof com.benesquivelmusic.daw.core.dsp.PreparedParameterProcessor prepared) {
-            prepared.awaitParameterPreparation();
+        if (isFaulted()) {
+            return;
+        }
+        try {
+            applyPendingParameters();
+            if (processor instanceof com.benesquivelmusic.daw.core.dsp.PreparedParameterProcessor prepared) {
+                prepared.awaitParameterPreparation();
+            }
+        } catch (Throwable failure) {
+            throw new InsertRenderException(this, failure);
         }
     }
 
@@ -316,7 +390,7 @@ public final class InsertSlot {
 
     void attachOwner(MixerChannel channel) {
         owner = channel;
-        setBypassed(bypassed);
+        notifyMetronome(isBypassed());
     }
 
     void attachSupervisor(com.benesquivelmusic.daw.core.plugin.PluginInvocationSupervisor supervisor) {
@@ -480,7 +554,7 @@ public final class InsertSlot {
      * @return {@code true} if bypassed
      */
     public boolean isBypassed() {
-        return bypassed;
+        return bypassState != BypassState.ACTIVE;
     }
 
     /**
@@ -490,11 +564,22 @@ public final class InsertSlot {
      * {@link MixerChannel#setInsertBypassed(int, boolean)} instead to ensure
      * the channel's effects chain is updated accordingly.</p>
      *
+     * <p>Un-bypassing clears a fault without resetting the plugin; bypassing
+     * leaves the fault state as it is. A faulted slot's plugin is re-enabled
+     * through {@code PluginInvocationSupervisor.reenable(InsertSlot)}.</p>
+     *
      * @param bypassed {@code true} to bypass this slot
      */
     public void setBypassed(boolean bypassed) {
-        this.bypassed = bypassed;
-        if (!bypassed) { parameterFaulted = false; }
+        if (!bypassed) {
+            bypassState = BypassState.ACTIVE;
+        } else if (bypassState == BypassState.ACTIVE) {
+            bypassState = BypassState.BYPASSED;
+        }
+        notifyMetronome(bypassed);
+    }
+
+    private void notifyMetronome(boolean bypassed) {
         if (plugin instanceof com.benesquivelmusic.daw.core.plugin.MetronomePlugin metronome
                 && metronome.getMetronome() != null) {
             metronome.getMetronome().setPluginBypassed(this, bypassed);

@@ -2,6 +2,9 @@ package com.benesquivelmusic.daw.app.ui;
 
 import com.benesquivelmusic.daw.app.ui.icons.DawIcon;
 import com.benesquivelmusic.daw.app.ui.marshal.FxDispatcher;
+import com.benesquivelmusic.daw.app.ui.plugin.PluginText;
+import com.benesquivelmusic.daw.core.mixer.InsertRenderException;
+import com.benesquivelmusic.daw.core.mixer.InsertSlot;
 import com.benesquivelmusic.daw.core.mixer.MixerChannel;
 import com.benesquivelmusic.daw.core.project.DawProject;
 import com.benesquivelmusic.daw.core.track.BatchFreezeTracksAction;
@@ -15,10 +18,13 @@ import javafx.stage.Window;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
@@ -583,7 +589,10 @@ public final class TrackFreezeController {
                         }
                     } catch (RuntimeException ex) {
                         LOG.log(Level.WARNING, "Track freeze failed", ex);
-                        run.status = "Freeze failed: " + failureDetail(ex);
+                        InsertRenderException insertFailure = insertRenderFailure(ex);
+                        run.status = insertFailure == null
+                                ? "Freeze failed: " + failureDetail(ex)
+                                : insertFailureStatus(run, insertFailure);
                     } finally {
                         progress.close();
                         if (Platform.isFxApplicationThread()) {
@@ -643,6 +652,35 @@ public final class TrackFreezeController {
         } else if (!run.succeeded.isEmpty()) {
             onTrackFreezeChanged.accept(run.succeeded.get(0));
         }
+    }
+
+    /** The insert failure in {@code failure}'s cause chain, or {@code null} when there is none. */
+    private static InsertRenderException insertRenderFailure(Throwable failure) {
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable cause = failure; cause != null && seen.add(cause); cause = cause.getCause()) {
+            if (cause instanceof InsertRenderException insertFailure) {
+                return insertFailure;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The status of a freeze an insert's plugin failed: the insert, what it
+     * threw, and the track that was not frozen (story 340, ruling R5).
+     */
+    private static String insertFailureStatus(FreezeRun run, InsertRenderException failure) {
+        InsertSlot slot = failure.slot();
+        Track track = run.targets.getFirst();
+        for (Track target : run.targets) {
+            MixerChannel channel = run.generation.channelFor(target);
+            if (channel != null && channel.getInsertSlots().contains(slot)) {
+                track = target;
+                break;
+            }
+        }
+        return "Freeze failed: " + slot.location().label() + " had an error ("
+                + PluginText.failureName(failure.getCause()) + "). " + track.getName() + " was not frozen.";
     }
 
     /** The failure's message, or its simple class name when it has none, so the user never reads "null". */

@@ -149,20 +149,31 @@ public sealed interface PluginResolution permits PluginResolution.Resolved, Plug
             return className(thrown);
         }
 
-        /**
-         * {@code thrown}'s class's simple name, or its full name for an
-         * anonymous class or when the simple name cannot be read; the full
-         * name loads no class.
-         */
         private static String className(Throwable thrown) {
+            return className(thrown.getClass());
+        }
+
+        /**
+         * Names a plugin's class, or the class of what its code threw, in a
+         * text the engineer reads: its simple name, or its full name for an
+         * anonymous class or when the simple name cannot be read — reading it
+         * loads the enclosing class, which can fail once the plugin's class
+         * loader is closed. The full name loads no class. The virtual
+         * machine's own failure ({@link #isFatal}) from that read propagates.
+         *
+         * @param type the class to name
+         * @return its name
+         */
+        public static String className(Class<?> type) {
+            Objects.requireNonNull(type, "type must not be null");
             String simpleName;
             try {
-                simpleName = thrown.getClass().getSimpleName();
+                simpleName = type.getSimpleName();
             } catch (Throwable unreadable) {
                 rethrowIfFatal(unreadable);
-                return thrown.getClass().getName();
+                return type.getName();
             }
-            return simpleName.isEmpty() ? thrown.getClass().getName() : simpleName;
+            return simpleName.isEmpty() ? type.getName() : simpleName;
         }
     }
 }

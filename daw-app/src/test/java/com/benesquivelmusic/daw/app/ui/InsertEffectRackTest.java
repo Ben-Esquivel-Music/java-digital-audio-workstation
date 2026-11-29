@@ -4,15 +4,22 @@ import com.benesquivelmusic.daw.core.mixer.InsertEffectFactory;
 import com.benesquivelmusic.daw.core.mixer.InsertEffectType;
 import com.benesquivelmusic.daw.core.mixer.InsertSlot;
 import com.benesquivelmusic.daw.core.mixer.MixerChannel;
+import com.benesquivelmusic.daw.core.plugin.PluginInvocationSupervisor;
 import com.benesquivelmusic.daw.core.undo.UndoManager;
+import com.benesquivelmusic.daw.sdk.audio.AudioProcessor;
 
 import javafx.application.Platform;
+import javafx.scene.Parent;
+import javafx.scene.control.ToggleButton;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -138,5 +145,49 @@ class InsertEffectRackTest {
 
         // Bypassed effect should not be in the processing chain
         assertThat(channel.getEffectsChain().getProcessors()).isEmpty();
+    }
+
+    @Test
+    void aToggleThatReenablesAFaultedInsertWhoseRestartThrowsShowsTheInsertBypassed(@TempDir Path home)
+            throws Exception {
+        PluginInvocationSupervisor supervisor = new PluginInvocationSupervisor(home.resolve("plugin-faults.log"));
+        try {
+            MixerChannel channel = new MixerChannel("Test");
+            channel.setPluginSupervisor(supervisor);
+            InsertSlot slot = new InsertSlot("Crusher", new FailingProcessor());
+            channel.addInsert(slot);
+            channel.prepareEffectsChain(1, 16);
+            channel.getEffectsChain().process(new float[1][16], new float[1][16], 16);
+            assertThat(slot.isFaulted()).isTrue();
+            InsertEffectRack rack = createOnFxThread(channel, new UndoManager());
+
+            runOnFxThread(() -> bypassToggle(rack).fire());
+
+            AtomicBoolean shownActive = new AtomicBoolean(true);
+            runOnFxThread(() -> shownActive.set(bypassToggle(rack).isSelected()));
+            assertThat(slot.isBypassed()).isTrue();
+            assertThat(shownActive).as("the toggle shows the insert bypassed").isFalse();
+        } finally {
+            supervisor.close();
+        }
+    }
+
+    /** The first populated row's bypass toggle. FX thread. */
+    private static ToggleButton bypassToggle(InsertEffectRack rack) {
+        return ((Parent) rack.getChildren().get(1)).getChildrenUnmodifiable().stream()
+                .filter(ToggleButton.class::isInstance).map(ToggleButton.class::cast)
+                .findFirst().orElseThrow();
+    }
+
+    /** Throws from its processing and from its reset. */
+    private static final class FailingProcessor implements AudioProcessor {
+        @Override public void process(float[][] input, float[][] output, int frames) {
+            throw new IllegalStateException("crush");
+        }
+        @Override public void reset() {
+            throw new IllegalStateException("restart");
+        }
+        @Override public int getInputChannelCount() { return 1; }
+        @Override public int getOutputChannelCount() { return 1; }
     }
 }
