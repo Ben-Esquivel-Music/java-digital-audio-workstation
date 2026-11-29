@@ -1245,19 +1245,21 @@ message are future story 471's.*
 | Clear quarantine (id only)| — (route retired; UI always has the slot)   | never "re‑enabled" without a slot  |
 | Dispose on refresh/edit   | Only after RT generation passes retirement  | —                                  |
 
-*As built in story 340: the events read as follows (story 340, rulings R3, R4a, R4b and
-R7). Supervisor fault: the drain thread rebuilds the owning chain without the slot, then
+*As built in story 340: the events read as follows (story 340, rulings R3, R4a, R4b, R7,
+R14 and R15). Supervisor fault: the drain thread rebuilds the owning chain without the slot, then
 writes the fault log and publishes; the toast "`<slot>` (`<channel>` / Insert `<n>`) was
 bypassed after an error." (or its count or JVM-error form, §5.1's note) shows only while
 the slot is among its channel's inserts and still faulted. Re-enable, from Re-enable plugin,
 the rack, an editor, undo, redo or snapshot recall: the plugin is reset while the slot is
-still faulted, then the slot is un-bypassed, the chain rebuilt and swapped, and
-`PluginReenabled` published; the INFO notice "`<slot>` (`<channel>` / Insert `<n>`)
+still faulted, then its fault is cleared, the chain rebuilt and swapped, and
+`PluginReenabled` published; an un-bypass made in the instant of a fault takes this same
+path. The INFO notice "`<slot>` (`<channel>` / Insert `<n>`)
 re-enabled." shows only while the slot is among its channel's inserts and not bypassed, and
 the row's button then reads Re-enabled. A row the table lacks, a reset that throws: the slot
 stays bypassed and out of the chain, a counted restart fault gets its own row, and the ERROR
 toast reads "`<slot>` (`<channel>` / Insert `<n>`) could not be re-enabled: it had an error
-as it restarted, and stays bypassed.", with no re-enabled notice. The id-only route is
+as it restarted, and stays bypassed.", with no re-enabled notice; it shows only while the
+slot is among its channel's inserts and still faulted. The id-only route is
 deleted with the quarantine (`reenable(String)`, `clearQuarantine`, `isQuarantined`). The
 generation a disposal waits on is the chain's own (§4.7's note).*
 

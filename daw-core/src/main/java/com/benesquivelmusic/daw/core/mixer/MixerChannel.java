@@ -579,24 +579,35 @@ public final class MixerChannel {
      * Sets the bypass state of the insert slot at the specified index and
      * updates the effects chain accordingly.
      *
-     * <p>Un-bypassing a slot a fault bypassed, on a channel with a plugin
-     * supervisor, re-enables it through
-     * {@link PluginInvocationSupervisor#reenable(InsertSlot)}: the plugin is
+     * <p>A bypass leaves a fault as it is. On a channel with a plugin
+     * supervisor every un-bypass goes through
+     * {@link PluginInvocationSupervisor#reenable(InsertSlot)}, which tells in
+     * one atomic step whether the slot is faulted: a faulted slot, including
+     * one a fault reaches in the instant of the un-bypass, has its plugin
      * reset first, and stays bypassed if its reset throws. The rack's toggle,
      * an editor's bypass and the undo of a bypass edit all come here, so a
-     * faulted plugin has one recovery path (story 340, ruling R4c).</p>
+     * faulted plugin has one recovery path (story 340, rulings R4c and R14).
+     * On a channel with no supervisor (tests and headless tools) an un-bypass
+     * clears a fault with no reset (decision M4).</p>
      *
      * @param index    the index of the insert slot
      * @param bypassed {@code true} to bypass the insert
      */
     public synchronized void setInsertBypassed(int index, boolean bypassed) {
         InsertSlot slot = insertSlots.get(index);
+        if (bypassed) {
+            slot.setBypassed(true);
+            rebuildEffectsChain();
+            return;
+        }
         PluginInvocationSupervisor supervisor = pluginSupervisor;
-        if (!bypassed && supervisor != null && slot.isFaulted()) {
+        if (supervisor != null) {
             supervisor.reenable(slot);
             return;
         }
-        slot.setBypassed(bypassed);
+        if (!slot.unbypassUnlessFaulted()) {
+            slot.clearFaultAfterReset();
+        }
         rebuildEffectsChain();
     }
 

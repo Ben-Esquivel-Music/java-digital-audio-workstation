@@ -15,6 +15,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Represents a single insert effect slot on a mixer channel strip.
@@ -49,12 +50,14 @@ public final class InsertSlot {
     /** Not bypassed, bypassed, or bypassed by a fault and not re-enabled since. */
     private enum BypassState { ACTIVE, BYPASSED, FAULTED }
     /**
-     * Bypass and fault in one field, and each writer makes one store: a fault
-     * on the audio thread that races an un-bypass leaves the slot faulted and
-     * bypassed, or not bypassed and not faulted, never faulted while its
-     * plugin runs (story 340, ruling R12a).
+     * Bypass and fault in one word, read without a lock, and every write is
+     * one atomic operation: the audio thread's fault an exchange, every other
+     * transition a compare-and-set from the one state it leaves. A bypass or
+     * an un-bypass that races a fault never erases it, and the audio thread
+     * calls no code of a faulted slot's plugin (story 340, ruling R12a and
+     * decision M5).
      */
-    private volatile BypassState bypassState = BypassState.ACTIVE;
+    private final AtomicReference<BypassState> bypassState = new AtomicReference<>(BypassState.ACTIVE);
     private volatile boolean expensive;
     private volatile MixerChannel sidechainSource;
     /** Why the slot is offline and what its file saved; {@code null} for a working slot. */
@@ -289,7 +292,7 @@ public final class InsertSlot {
      */
     @RealTimeSafe
     public void drainParametersToAudio() {
-        if (bypassState == BypassState.FAULTED) { return; }
+        if (isFaulted()) { return; }
         try {
             applyPendingParameters();
         } catch (Throwable failure) {
@@ -311,19 +314,20 @@ public final class InsertSlot {
     }
 
     /**
-     * Bypasses this slot after a fault in its plugin's code, unless a fault
-     * already bypassed it and it has not been re-enabled since. Callable on the
-     * audio thread; allocates nothing.
+     * Faults this slot after a fault in its plugin's code, whether it was
+     * active or bypassed, in one atomic exchange: no bypass edit made at the
+     * same instant can undo it, and only {@link #clearFaultAfterReset()}
+     * clears it. Callable on the audio thread; allocates nothing and takes no
+     * lock.
      *
      * @return {@code true} when this call faulted the slot, {@code false} when
      *         it was already faulted — one fault is reported once
      */
     @RealTimeSafe
     public boolean markFaulted() {
-        if (bypassState == BypassState.FAULTED) {
+        if (bypassState.getAndSet(BypassState.FAULTED) == BypassState.FAULTED) {
             return false;
         }
-        bypassState = BypassState.FAULTED;
         notifyMetronome(true);
         return true;
     }
@@ -334,7 +338,7 @@ public final class InsertSlot {
      * @return {@code true} while the slot is faulted; it is then also bypassed
      */
     public boolean isFaulted() {
-        return bypassState == BypassState.FAULTED;
+        return bypassState.get() == BypassState.FAULTED;
     }
 
     /**
@@ -554,7 +558,7 @@ public final class InsertSlot {
      * @return {@code true} if bypassed
      */
     public boolean isBypassed() {
-        return bypassState != BypassState.ACTIVE;
+        return bypassState.get() != BypassState.ACTIVE;
     }
 
     /**
@@ -564,19 +568,57 @@ public final class InsertSlot {
      * {@link MixerChannel#setInsertBypassed(int, boolean)} instead to ensure
      * the channel's effects chain is updated accordingly.</p>
      *
-     * <p>Un-bypassing clears a fault without resetting the plugin; bypassing
-     * leaves the fault state as it is. A faulted slot's plugin is re-enabled
-     * through {@code PluginInvocationSupervisor.reenable(InsertSlot)}.</p>
+     * <p>Neither value clears a fault: a faulted slot stays faulted and
+     * bypassed, and so does one a fault reaches while this call runs;
+     * {@code false} is {@link #unbypassUnlessFaulted()}. A faulted slot's
+     * plugin is re-enabled through
+     * {@code PluginInvocationSupervisor.reenable(InsertSlot)}, which resets it
+     * first.</p>
      *
      * @param bypassed {@code true} to bypass this slot
      */
     public void setBypassed(boolean bypassed) {
-        if (!bypassed) {
-            bypassState = BypassState.ACTIVE;
-        } else if (bypassState == BypassState.ACTIVE) {
-            bypassState = BypassState.BYPASSED;
+        if (bypassed) {
+            bypassState.compareAndSet(BypassState.ACTIVE, BypassState.BYPASSED);
+            notifyMetronome(isBypassed());
+        } else {
+            unbypassUnlessFaulted();
         }
-        notifyMetronome(bypassed);
+    }
+
+    /**
+     * Un-bypasses this slot unless a fault bypassed it, in one atomic
+     * transition from bypassed to active: a fault the audio thread stores
+     * before it wins, and the slot stays faulted and bypassed; a fault stored
+     * after it is a new fault. An active slot stays active.
+     *
+     * <p>Call {@link MixerChannel#setInsertBypassed(int, boolean)} instead to
+     * update the channel's effects chain as well.</p>
+     *
+     * @return {@code false} when the slot is faulted and was not un-bypassed;
+     *         {@code true} when it was un-bypassed or already active
+     */
+    public boolean unbypassUnlessFaulted() {
+        BypassState previous = bypassState.compareAndExchange(BypassState.BYPASSED, BypassState.ACTIVE);
+        notifyMetronome(isBypassed());
+        return previous != BypassState.FAULTED;
+    }
+
+    /**
+     * Clears this slot's fault and makes it active, in one atomic transition
+     * from faulted. For the re-enable path only, after its plugin's reset
+     * returned: {@code PluginInvocationSupervisor.reenable(InsertSlot)}. A
+     * channel with no plugin supervisor also clears a fault this way, with no
+     * reset, when it un-bypasses the slot (story 340, decision M4). A fault
+     * the audio thread stores after it is a new fault.
+     *
+     * @return {@code true} when this call cleared the fault; {@code false}
+     *         when the slot was not faulted, and nothing changed
+     */
+    public boolean clearFaultAfterReset() {
+        boolean cleared = bypassState.compareAndSet(BypassState.FAULTED, BypassState.ACTIVE);
+        notifyMetronome(isBypassed());
+        return cleared;
     }
 
     private void notifyMetronome(boolean bypassed) {

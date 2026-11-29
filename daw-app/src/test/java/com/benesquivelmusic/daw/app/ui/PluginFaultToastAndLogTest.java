@@ -20,6 +20,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -36,7 +37,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * them, over a channel rendered through its chain: a toast names the insert
  * by its name, channel and position, shows once the insert is out of the
  * chain, counts this plugin's errors, announces a re-enable once the insert
- * is back, says that an insert whose restart threw stays bypassed, asks for
+ * is back, says that an insert whose restart threw stays bypassed (and
+ * nothing of that once a later attempt re-enabled it), asks for
  * a save and a restart after a Java virtual machine error, says nothing for
  * an insert no longer in the graph, and names an editor's fault at WARNING; a
  * log row names the insert, and its button follows the insert whichever route
@@ -136,6 +138,34 @@ class PluginFaultToastAndLogTest {
                 + "it had an error as it restarted, and stays bypassed.");
         assertThat(restart.action()).isEqualTo("Open Fault Log");
         assertThat(crusher.isBypassed()).isTrue();
+    }
+
+    @Test
+    void aFailedRestartSaysNothingOnceALaterAttemptReenabledTheInsert() throws Exception {
+        crusherProcessor.fail = true;
+        renderBlock();
+        nextToast();
+        crusherProcessor.fail = false;
+
+        // Both attempts in one FX turn: the failed one's toast is shown after the second succeeded.
+        boolean[] attempts = onFx(() -> {
+            crusherProcessor.resetFails = true;
+            boolean failed = supervisor.reenable(crusher);
+            crusherProcessor.resetFails = false;
+            return new boolean[] {failed, supervisor.reenable(crusher)};
+        });
+        assertThat(attempts).containsExactly(false, true);
+        // The supervisor drains one queue in order: this marker's toast comes after the restart fault's.
+        supervisor.reportUiFault("Comp", comp, new IllegalStateException("marker"));
+
+        List<Toast> shown = new ArrayList<>();
+        while (shown.stream().noneMatch(toast -> toast.level() == NotificationLevel.WARNING)
+                || shown.stream().noneMatch(toast -> toast.level() == NotificationLevel.INFO)) {
+            shown.add(nextToast());
+        }
+        assertThat(shown).extracting(Toast::message)
+                .contains("Crusher (Lead Vox / Insert 2) re-enabled.")
+                .noneMatch(message -> message.contains("could not be re-enabled"));
     }
 
     @Test

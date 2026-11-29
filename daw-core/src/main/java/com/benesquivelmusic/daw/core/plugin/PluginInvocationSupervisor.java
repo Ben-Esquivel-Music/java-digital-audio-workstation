@@ -158,24 +158,27 @@ public final class PluginInvocationSupervisor {
     /**
      * Re-enables {@code slot} and republishes its owning channel's chain.
      *
-     * <p>A slot a fault bypassed is reset first, through its own processor,
-     * while it is still faulted: the audio thread then calls none of its
-     * plugin's processing, parameter drain or automation setters, so no
-     * render is inside the plugin (story 340, ruling R4a). If the reset
+     * <p>The slot is un-bypassed in one atomic step unless a fault bypassed
+     * it, so a slot no fault bypassed is un-bypassed with no reset and no
+     * event. A slot a fault bypassed, before this call or in the instant of
+     * that step, is reset first, through its own processor, while it is
+     * still faulted: the audio thread then calls none of its plugin's
+     * processing, parameter drain or automation setters, so no render is
+     * inside the plugin (story 340, rulings R4a and R14). If the reset
      * throws, the slot stays bypassed and faulted, a
      * {@linkplain PluginFault.Source#RESTART restart} fault is reported, and
-     * nothing is re-enabled. Otherwise the slot is
-     * un-bypassed, its chain rebuilt, and then a {@link PluginReenabled} is
-     * published. A slot no fault bypassed is only un-bypassed, with no reset
-     * and no event.</p>
+     * nothing is re-enabled. Otherwise its fault is cleared in one atomic
+     * step, its chain rebuilt, and then a {@link PluginReenabled} is
+     * published; when another re-enable cleared the fault first, the chain is
+     * rebuilt and nothing is published. A fault the audio thread stores after
+     * either step is a new fault, and the slot keeps it.</p>
      *
      * @param slot the slot to re-enable
      * @return {@code false} when its plugin's reset threw and it stays bypassed
      */
     public boolean reenable(InsertSlot slot) {
         Objects.requireNonNull(slot, "slot must not be null");
-        if (!slot.isFaulted()) {
-            slot.setBypassed(false);
+        if (slot.unbypassUnlessFaulted()) {
             slot.rebuildOwningChain();
             return true;
         }
@@ -187,9 +190,9 @@ public final class PluginInvocationSupervisor {
             }
             return false;
         }
-        slot.setBypassed(false);
+        boolean cleared = slot.clearFaultAfterReset();
         slot.rebuildOwningChain();
-        if (!reenabledPublisher.isClosed()) {
+        if (cleared && !reenabledPublisher.isClosed()) {
             reenabledPublisher.offer(new PluginReenabled(slot, slot.location()), (subscriber, dropped) -> false);
         }
         return true;

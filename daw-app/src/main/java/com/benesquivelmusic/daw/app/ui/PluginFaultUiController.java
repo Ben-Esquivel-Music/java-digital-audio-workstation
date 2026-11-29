@@ -21,11 +21,11 @@ import java.util.function.Consumer;
  * position — and says what happened to it; its "Open Fault Log" action opens
  * the fault log for the full stack trace and the Re-enable button. When a
  * faulted insert is re-enabled, an INFO notice says so. Each toast checks the
- * insert on the FX thread as it is shown (story 340, rulings R3, R4a, R4b and
- * R7): an audio or restart fault of an insert no longer among its own
- * channel's inserts shows nothing, an audio fault of an insert already
- * re-enabled shows nothing, and a re-enable notice shows only while the
- * insert is back in its chain. An editor's fault is always shown.</p>
+ * insert on the FX thread as it is shown (story 340, rulings R3, R4a, R4b, R7
+ * and R15): an audio or restart fault shows nothing for an insert no longer
+ * among its own channel's inserts or one re-enabled since, and a re-enable
+ * notice shows only while the insert is back in its chain. An editor's fault
+ * is always shown.</p>
  */
 public final class PluginFaultUiController {
 
@@ -128,7 +128,7 @@ public final class PluginFaultUiController {
                 }
             }
             case RESTART -> {
-                if (slot != null && slot.isInGraph()) {
+                if (slot != null && slot.isInGraph() && slot.isFaulted()) {
                     showError(PluginText.text("pluginFault.toast.restartFailed", location.label()));
                 }
             }

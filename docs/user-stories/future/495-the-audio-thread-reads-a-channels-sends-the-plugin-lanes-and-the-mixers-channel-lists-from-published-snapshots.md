@@ -35,7 +35,7 @@ Story 340 found that the insert chain is published as an immutable snapshot, but
 These tests are binding acceptance criteria. They run headless, and none of them assumes a Windows or a non-Windows host.
 
 - Through the mock backend (`MockAudioBackend`), as `EffectsChainTest.concurrentWholeChainEditsPublishOnlyCompletePreparedSnapshots` checks the insert chain's snapshots: one thread adds and removes sends, plugin lanes, channels and return buses in a loop while the engine renders; no block throws, and every present send and lane applies.
-- An allocation check in the idiom of `EffectsChainTest.preparedRenderAllocatesNothingDuringAddRemoveReorderAndBypass`: the audio thread allocates nothing while it reads the sends and the plugin lanes.
+- An allocation check in the idiom of `InsertChainEditRealtimeTest` (a measurement in a JVM of its own under `-Xint`): the audio thread allocates nothing while it reads the sends and the plugin lanes.
 - A bytecode check in `RealTimeSafeContractTest`'s idiom: from the render-path roots, no call on a `java/util/` collection is reachable for these structures.
 - An eviction test: a fault whose drain-thread rebuild races a channel add still publishes its fault and recomputes delay compensation.
 

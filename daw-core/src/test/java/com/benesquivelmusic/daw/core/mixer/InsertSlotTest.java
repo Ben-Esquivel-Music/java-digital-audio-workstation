@@ -36,6 +36,20 @@ class InsertSlotTest {
     }
 
     @Test
+    void aBypassAndAnUnbypassLeaveAFaultedSlotFaultedAndBypassed() {
+        InsertSlot slot = new InsertSlot("EQ", new StubProcessor());
+        slot.markFaulted();
+
+        slot.setBypassed(true);
+        assertThat(slot.isFaulted()).as("a bypass keeps the fault").isTrue();
+        assertThat(slot.isBypassed()).isTrue();
+
+        slot.setBypassed(false);
+        assertThat(slot.isFaulted()).as("an un-bypass keeps the fault").isTrue();
+        assertThat(slot.isBypassed()).isTrue();
+    }
+
+    @Test
     void anOfflineSlotPassesThroughAndExposesItsSavedElement() {
         SequencedMap<String, String> attributes = new LinkedHashMap<>();
         attributes.put("effect-type", "NOT_A_TYPE");
