@@ -252,7 +252,55 @@ class PluginInvocationSupervisorTest {
                         + " — session continued but the JVM may be unstable");
     }
 
+    /**
+     * Story 340: an audio fault whose throwable cannot give its message or
+     * print its stack trace is still logged and shown, and the fault after it
+     * is too.
+     */
+    @Test
+    void aFaultWhoseThrowableCannotDescribeItselfIsKeptAndTheNextFaultStillArrives() throws Exception {
+        CollectingSubscriber subscriber = new CollectingSubscriber(2);
+        supervisor.publisher().subscribe(subscriber);
+        MixerChannel channel = new MixerChannel("Fault track");
+        channel.setPluginSupervisor(supervisor);
+        InsertSlot unreadable = new InsertSlot("Unreadable", new ThrowingProcessor(new IllegalStateException()));
+        InsertSlot ordinary = new InsertSlot("Ordinary", new ThrowingProcessor(new IllegalStateException()));
+        channel.addInsert(unreadable);
+        channel.addInsert(ordinary);
+
+        supervisor.reportAudioFault(unreadable, new UndescribableException());
+        supervisor.reportAudioFault(ordinary, new IllegalStateException("ordinary fault"));
+
+        assertThat(subscriber.latch.await(5, TimeUnit.SECONDS)).as("both faults were published").isTrue();
+        assertThat(subscriber.faults).extracting(PluginFault::slot).containsExactly(unreadable, ordinary);
+        PluginFault first = subscriber.faults.getFirst();
+        assertThat(first.exceptionClass()).isEqualTo(UndescribableException.class.getName());
+        assertThat(first.source()).isEqualTo(PluginFault.Source.AUDIO);
+        assertThat(subscriber.faults.get(1).message()).isEqualTo("ordinary fault");
+        List<String> lines = Files.readAllLines(faultLog);
+        assertThat(lines).as("one log line per fault").hasSize(2);
+        assertThat(lines.getFirst()).startsWith("{").endsWith("}")
+                .contains("\"slot\":\"Unreadable\"")
+                .contains("\"exceptionClass\":\"" + UndescribableException.class.getName() + "\"");
+        assertThat(lines.get(1)).startsWith("{").endsWith("}")
+                .contains("\"slot\":\"Ordinary\"")
+                .contains("\"message\":\"ordinary fault\"");
+    }
+
     // --- helpers ---
+
+    /** A plugin's throwable whose own describing code throws. */
+    private static final class UndescribableException extends RuntimeException {
+        @Override public String getMessage() { throw new IllegalStateException("no message"); }
+        @Override public String getLocalizedMessage() { throw new IllegalStateException("no message"); }
+        @Override public String toString() { throw new IllegalStateException("no text"); }
+        @Override public void printStackTrace(java.io.PrintWriter writer) {
+            throw new IllegalStateException("no stack trace");
+        }
+        @Override public void printStackTrace(java.io.PrintStream stream) {
+            throw new IllegalStateException("no stack trace");
+        }
+    }
 
     private static final class ThrowingProcessor implements AudioProcessor {
         private final RuntimeException error;
