@@ -1033,6 +1033,25 @@ different per path. The idiom is already proven in‑tree (§1.8).
   construction onto the existing off‑FX scan thread (`PluginJarScanner.java:146` is
   the precedent), marshalling only the finished registration back.
 
+*As built in story 340: the generation dispose-after-quiesce waits on is per chain, not on
+the §4.3 health record. Each `EffectsChain` keeps two volatile counters, `renderStarted`
+and `renderFinished`, that `enterRender` and `leaveRender` move around every pass through
+the chain (the live render, the parameter drain, both automation paths, a freeze's
+`processOffline`), and `retireAll` hands disposal to an `insert-retirement` virtual thread
+that waits until `renderFinished` reaches the `renderStarted` it read. An offline consumer
+has no lane (story 337, ruling E20), and a pump abandoned inside a plugin stays in a chain
+while a new pump's lane advances, so a lane generation could see neither (story 340,
+manager's ruling M1). There is no quarantine: Re-enable plugin in the Plugin Fault Log, the
+rack's bypass toggle, an editor's bypass, and undo, redo or snapshot recall of a bypass
+edit all reach `PluginInvocationSupervisor.reenable(InsertSlot)`, which resets the plugin
+while the slot is still faulted and leaves the slot bypassed when the reset throws; the
+fault count is per plugin id for the session and never reset (rulings R4a, R4c and R4d).
+The audio thread's fault hand-off still allocates a `PendingFault`, an `Instant` and a
+queue node and takes the fault queue's lock, once per fault (`InsertSlot.markFaulted` lets
+one through), so §2.3 and §6.1's RT row are not met there. A parameter-drain fault zeroes
+nothing: the slot is bypassed before the chain runs, so that block is already the insert's
+input; only a `process` fault silences one block (ruling R1).*
+
 **Why COW and not a lock:** the audio thread may never block on a UI edit (a held
 lock during rebuild is a guaranteed dropout), and the UI must never fail an edit
 because audio is running. The volatile‑snapshot read is wait‑free, costs one load per
@@ -1103,6 +1122,16 @@ story 461). Row 13, for a keybinding conflict: nothing is thrown, caught or logg
 whole set is checked before anything is written, both rows show the conflict and the rest
 of the Apply runs, so there is no state to roll back.*
 
+*As built in story 340: row 10 reads differently. The person sees an ERROR toast
+"`<slot>` (`<channel>` / Insert `<n>`) was bypassed after an error." with the action Open
+Fault Log; from the plugin's second error in the session it ends "— `<N>` errors from this
+plugin this session.", and the virtual machine's own error reads "… was bypassed after a
+Java virtual machine error. Save your project and restart the application." (story 340,
+ruling R3). The fault is a line in `~/.daw/plugin-faults.log` and a row in the Plugin Fault
+Log, and a JVM error is also logged at SEVERE. The person can then choose Re-enable plugin
+in the log, or un-bypass the insert from the rack, its editor or undo; each resets the
+plugin first, and nothing is quarantined (rulings R4a, R4c and R4d).*
+
 ### 5.2 Dialog dismissibility
 
 | Dismiss route              | Required behaviour (every modal `DawgDialog`)                        |
@@ -1141,6 +1170,13 @@ until it is closed (rulings E78 and E95). Their consumer is `AudioHealthDrain`, 
 participant. The RT
 generation row has no producer yet: story 340 adds it as one more single‑writer
 `volatile long` on the render drive's lane (story 337, ruling E24).*
+
+*As built in story 340: no RT generation was added to the health record or to any lane.
+The generation is per chain: `EffectsChain`'s volatile `renderStarted` and `renderFinished`,
+moved by `enterRender` and `leaveRender` on whichever thread passes through the chain and
+read by `retireAll`'s `insert-retirement` thread (§4.7's note; story 340, manager's ruling
+M1). The row's producer is every consumer of a chain, its transport the chain itself, and
+its consumer `retireAll`.*
 
 *As built in story 338: the callback heartbeat's consumer is the heartbeat watchdog on the
 controller's health monitor, every 100 ms (§4.4's note). The engine state reaches the
@@ -1209,6 +1245,24 @@ message are future story 471's.*
 | Clear quarantine (id only)| — (route retired; UI always has the slot)   | never "re‑enabled" without a slot  |
 | Dispose on refresh/edit   | Only after RT generation passes retirement  | —                                  |
 
+*As built in story 340: the events read as follows (story 340, rulings R3, R4a, R4b, R7,
+R14 and R15). Supervisor fault: the drain thread rebuilds the owning chain without the slot, then
+writes the fault log and publishes; the toast "`<slot>` (`<channel>` / Insert `<n>`) was
+bypassed after an error." (or its count or JVM-error form, §5.1's note) shows only while
+the slot is among its channel's inserts and still faulted. Re-enable, from Re-enable plugin,
+the rack, an editor, undo, redo or snapshot recall: the plugin is reset while the slot is
+still faulted, then its fault is cleared, the chain rebuilt and swapped, and
+`PluginReenabled` published; an un-bypass made in the instant of a fault takes this same
+path. The INFO notice "`<slot>` (`<channel>` / Insert `<n>`)
+re-enabled." shows only while the slot is among its channel's inserts and not bypassed, and
+the row's button then reads Re-enabled. A row the table lacks, a reset that throws: the slot
+stays bypassed and out of the chain, a counted restart fault gets its own row, and the ERROR
+toast reads "`<slot>` (`<channel>` / Insert `<n>`) could not be re-enabled: it had an error
+as it restarted, and stays bypassed.", with no re-enabled notice; it shows only while the
+slot is among its channel's inserts and still faulted. The id-only route is
+deleted with the quarantine (`reenable(String)`, `clearQuarantine`, `isQuarantined`). The
+generation a disposal waits on is the chain's own (§4.7's note).*
+
 ---
 
 ## 6. Cross‑cutting wiring and conformance
@@ -1228,6 +1282,13 @@ message are future story 471's.*
                     dialogs; log                                     constructors (§4.7); block on audio
  any                write the log sink (thread‑safe handler)         print to stderr as the only record
 ```
+
+*As built in story 340: the FX thread also runs a plugin's own `reset()` when a faulted
+insert is re-enabled, holding the channel's monitor on the rack, editor, undo and
+snapshot-recall routes (`MixerChannel.setInsertBypassed`) and without it from the Plugin
+Fault Log. Plugin disposal waits on the chain's own generation, on an `insert-retirement`
+virtual thread, not on a generation in the health record. The RT row's failure path still
+allocates and locks once per fault (§4.7's note).*
 
 ### 6.2 Rate limiting and escalation
 
@@ -1613,6 +1674,22 @@ again after a real re‑enable; toast text matches chain reality in both transit
 **Unblocks.** Insert editing during recording becomes safe — the precondition for
 AUDIO_ENGINE_WIRING_DESIGN_BOOK's one‑plugin‑world story 320 (live editors multiply
 chain‑edit frequency) and for trusting third‑party plugins in a session at all.
+
+*As built in story 340: most of the Scope was in the code before this story, built by
+stories 318, 320, 321 and 334: the copy-on-write snapshot with its scratch, build-then-swap,
+the per-chain generation and dispose-after-quiesce, the split of `MixerView.refresh()`'s rack
+teardown from processor teardown, and the install load on its own `plugin-install-load`
+virtual thread. Story 340 built the rest: every project the window installs is supervised;
+every `Throwable` from a plugin's audio-thread code faults its slot; a faulted slot's plugin
+gets no processing, parameter or automation call until a re-enable resets it; the toasts and
+the Plugin Fault Log name the insert; quarantine is gone; and a plugin fault in a freeze's
+render fails the freeze. The proof as it holds: the stress test drives the chain directly,
+not through mock streaming
+(`EffectsChainTest.concurrentWholeChainEditsPublishOnlyCompletePreparedSnapshots`); the
+quiesce proofs are `PluginRetirementTest` and `PluginGraphResourceLifecycleTest`; the fault
+proof is `FaultedInsertTest` and
+`PluginInvocationSupervisorTest.publishedFaultAlreadyEvictedItsExactSlotAndReenableRepublishesIt`;
+the copy proof is `PluginFaultToastAndLogTest`.*
 
 ---
 

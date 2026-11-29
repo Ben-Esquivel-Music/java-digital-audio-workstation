@@ -3,12 +3,21 @@ package com.benesquivelmusic.daw.app.ui;
 import com.benesquivelmusic.daw.app.ui.vm.UndoHistoryDirtyBinder;
 import com.benesquivelmusic.daw.core.audio.AudioClip;
 import com.benesquivelmusic.daw.core.audio.AudioFormat;
+import com.benesquivelmusic.daw.core.mixer.InsertSlot;
+import com.benesquivelmusic.daw.core.plugin.PluginFault;
+import com.benesquivelmusic.daw.core.plugin.PluginInvocationSupervisor;
 import com.benesquivelmusic.daw.core.project.DawProject;
 import com.benesquivelmusic.daw.core.track.Track;
 import com.benesquivelmusic.daw.core.track.TrackFreezeService;
 import com.benesquivelmusic.daw.core.track.TrackType;
 import com.benesquivelmusic.daw.core.undo.UndoManager;
 import com.benesquivelmusic.daw.core.undo.UndoableAction;
+import com.benesquivelmusic.daw.sdk.audio.AudioProcessor;
+import com.benesquivelmusic.daw.sdk.plugin.DawPlugin;
+import com.benesquivelmusic.daw.sdk.plugin.PluginContext;
+import com.benesquivelmusic.daw.sdk.plugin.PluginDescriptor;
+import com.benesquivelmusic.daw.sdk.plugin.PluginParameter;
+import com.benesquivelmusic.daw.sdk.plugin.PluginType;
 
 import javafx.application.Platform;
 import javafx.beans.value.ChangeListener;
@@ -20,10 +29,14 @@ import javafx.stage.Window;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Flow;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -217,6 +230,182 @@ class TrackFreezeControllerTest {
             assertThat(oldManager.canUndo()).isTrue();
         } finally {
             binder.dispose();
+        }
+    }
+
+    /**
+     * Story 340, ruling R5: an insert whose plugin throws partway through a
+     * freeze fails that freeze. The status names the insert, what it threw
+     * and the track; the track is not frozen and holds no rendered audio; the
+     * live insert is not bypassed and no fault is reported.
+     */
+    @Test
+    void aFreezeWhoseInsertThrowsMidRenderFailsAndLeavesTheLiveInsertAlone(@TempDir Path home) throws Exception {
+        Session session = new Session();
+        DawProject project = session.project.get();
+        Track vox = audioTrack(project, "Vox");
+        PluginInvocationSupervisor supervisor = new PluginInvocationSupervisor(home.resolve("plugin-faults.log"));
+        BlockingQueue<PluginFault> faults = new LinkedBlockingQueue<>();
+        supervisor.publisher().subscribe(new Flow.Subscriber<>() {
+            @Override public void onSubscribe(Flow.Subscription subscription) { subscription.request(Long.MAX_VALUE); }
+            @Override public void onNext(PluginFault fault) { faults.add(fault); }
+            @Override public void onError(Throwable failure) { }
+            @Override public void onComplete() { }
+        });
+        project.getMixer().setPluginSupervisor(supervisor);
+        InsertSlot crusher = new InsertSlot("Crusher", new ThrowsOnItsSecondBlock());
+        project.getMixerChannelForTrack(vox).addInsert(crusher);
+        try {
+            onFx(() -> session.controller.freezeTrack(vox));
+
+            assertThat(session.awaitStatus()).isEqualTo(
+                    "Freeze failed: Crusher (Vox / Insert 1) had an error (crushed mid-render). Vox was not frozen.");
+            assertThat(vox.isFrozen()).isFalse();
+            assertThat(vox.getFrozenAudioData()).as("no frozen audio").isNull();
+            assertThat(crusher.isBypassed()).as("the live insert still plays").isFalse();
+            assertThat(crusher.isFaulted()).isFalse();
+            // The supervisor drains one queue in order: a marker reported now arrives after any earlier fault.
+            supervisor.reportUiFault("marker", null, new IllegalStateException("marker"));
+            PluginFault first = faults.poll(STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            assertThat(first).isNotNull();
+            assertThat(first.source()).as("no fault was reported for the freeze").isEqualTo(PluginFault.Source.EDITOR);
+        } finally {
+            supervisor.close();
+        }
+    }
+
+    /** Processes its first block, and throws on the next. */
+    private static final class ThrowsOnItsSecondBlock implements AudioProcessor {
+        private final AtomicInteger blocks = new AtomicInteger();
+
+        @Override public void process(float[][] input, float[][] output, int frames) {
+            if (blocks.incrementAndGet() > 1) {
+                throw new IllegalStateException("crushed mid-render");
+            }
+            for (int lane = 0; lane < output.length; lane++) {
+                System.arraycopy(input[lane], 0, output[lane], 0, frames);
+            }
+        }
+        @Override public void reset() { }
+        @Override public int getInputChannelCount() { return 2; }
+        @Override public int getOutputChannelCount() { return 2; }
+    }
+
+    /**
+     * Story 340, ruling R5: a knob move the second insert's plugin refuses
+     * when the freeze applies it fails that freeze before any audio is
+     * rendered. The status names that insert; the track is not frozen and
+     * nothing is cached. The live insert is not bypassed, faulted or
+     * reported, the next live block still runs through it, and a second knob
+     * moved in the same instant still reaches it.
+     */
+    @Test
+    void aFreezeWhoseInsertRefusesAPendingKnobMoveFailsAndLeavesTheLiveInsertAlone(@TempDir Path home)
+            throws Exception {
+        Session session = new Session();
+        DawProject project = session.project.get();
+        Track vox = audioTrack(project, "Vox");
+        PluginInvocationSupervisor supervisor = new PluginInvocationSupervisor(home.resolve("plugin-faults.log"));
+        BlockingQueue<PluginFault> faults = new LinkedBlockingQueue<>();
+        supervisor.publisher().subscribe(new Flow.Subscriber<>() {
+            @Override public void onSubscribe(Flow.Subscription subscription) { subscription.request(Long.MAX_VALUE); }
+            @Override public void onNext(PluginFault fault) { faults.add(fault); }
+            @Override public void onError(Throwable failure) { }
+            @Override public void onComplete() { }
+        });
+        project.getMixer().setPluginSupervisor(supervisor);
+        InsertSlot clean = new InsertSlot("Clean", new PassesThrough());
+        RefusesItsDrive drivePlugin = new RefusesItsDrive();
+        InsertSlot drive = new InsertSlot("Drive", drivePlugin, null, drivePlugin);
+        project.getMixerChannelForTrack(vox).addInsert(clean);
+        project.getMixerChannelForTrack(vox).addInsert(drive);
+        drive.getParameterStore().writeFromUiById(RefusesItsDrive.DRIVE_ID, 0.8);
+        drive.getParameterStore().writeFromUiById(RefusesItsDrive.TONE_ID, 0.3);
+        try {
+            onFx(() -> session.controller.freezeTrack(vox));
+
+            assertThat(session.awaitStatus()).isEqualTo(
+                    "Freeze failed: Drive (Vox / Insert 2) had an error (drive refused). Vox was not frozen.");
+            assertThat(drivePlugin.driveSetterCalls).as("the freeze applied the pending knob move").hasValue(1);
+            assertThat(drivePlugin.processCalls).as("it failed before the first rendered block").hasValue(0);
+            assertThat(vox.isFrozen()).isFalse();
+            assertThat(vox.getFrozenAudioData()).as("no frozen audio").isNull();
+            assertThat(session.controller.cacheState(vox)).as("nothing cached for the render").isEmpty();
+            assertThat(drive.isBypassed()).as("the live insert still plays").isFalse();
+            assertThat(drive.isFaulted()).isFalse();
+            assertThat(clean.isBypassed()).isFalse();
+
+            renderOneLiveBlock(project);
+
+            assertThat(drivePlugin.processCalls).as("the next live block runs through the insert").hasValue(1);
+            assertThat(drivePlugin.toneValues).as("the knob moved with the refused one is not lost")
+                    .containsExactly(0.3);
+            assertThat(drive.isFaulted()).isFalse();
+            // The supervisor drains one queue in order: a marker reported now arrives after any earlier fault.
+            supervisor.reportUiFault("marker", null, new IllegalStateException("marker"));
+            PluginFault first = faults.poll(STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            assertThat(first).isNotNull();
+            assertThat(first.source()).as("no fault was reported for the freeze").isEqualTo(PluginFault.Source.EDITOR);
+        } finally {
+            supervisor.close();
+        }
+    }
+
+    private static final class PassesThrough implements AudioProcessor {
+        @Override public void process(float[][] input, float[][] output, int frames) {
+            for (int lane = 0; lane < output.length; lane++) {
+                System.arraycopy(input[lane], 0, output[lane], 0, frames);
+            }
+        }
+        @Override public void reset() { }
+        @Override public int getInputChannelCount() { return 2; }
+        @Override public int getOutputChannelCount() { return 2; }
+    }
+
+    /** One block the way the engine renders it: the parameter drain, then the mix. */
+    private static void renderOneLiveBlock(DawProject project) {
+        int frames = 16;
+        int audioChannels = project.getFormat().channels();
+        project.getMixer().prepareForPlayback(audioChannels, frames);
+        float[][][] channelBuffers = new float[project.getMixer().getChannelCount()][audioChannels][frames];
+        project.getMixer().drainInsertParameters();
+        project.getMixer().mixDown(channelBuffers, new float[audioChannels][frames], frames);
+    }
+
+    /** A plugin whose Drive setter throws; its Tone setter and its process never do. */
+    private static final class RefusesItsDrive implements DawPlugin, AudioProcessor {
+        static final int DRIVE_ID = 0;
+        static final int TONE_ID = 1;
+        final AtomicInteger driveSetterCalls = new AtomicInteger();
+        final List<Double> toneValues = new CopyOnWriteArrayList<>();
+        final AtomicInteger processCalls = new AtomicInteger();
+
+        @Override public void setAutomatableParameter(int parameterId, double value) {
+            if (parameterId == DRIVE_ID) {
+                driveSetterCalls.incrementAndGet();
+                throw new IllegalStateException("drive refused");
+            }
+            toneValues.add(value);
+        }
+        @Override public void process(float[][] input, float[][] output, int frames) {
+            processCalls.incrementAndGet();
+            for (int lane = 0; lane < output.length; lane++) {
+                System.arraycopy(input[lane], 0, output[lane], 0, frames);
+            }
+        }
+        @Override public void reset() { }
+        @Override public int getInputChannelCount() { return 2; }
+        @Override public int getOutputChannelCount() { return 2; }
+        @Override public PluginDescriptor getDescriptor() {
+            return new PluginDescriptor("test.drive", "Drive", "1", "Test", PluginType.EFFECT);
+        }
+        @Override public void initialize(PluginContext context) { }
+        @Override public void activate() { }
+        @Override public void deactivate() { }
+        @Override public void dispose() { }
+        @Override public List<PluginParameter> getParameters() {
+            return List.of(new PluginParameter(DRIVE_ID, "Drive", 0, 1, 0.5),
+                    new PluginParameter(TONE_ID, "Tone", 0, 1, 0.5));
         }
     }
 

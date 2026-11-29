@@ -112,6 +112,14 @@ These tests are binding acceptance criteria. They run headless, and none of them
 - No hard blocker.
 - Code locators (line numbers are locators, not pins): `TrackFreezeController` (worker ~:418-496, single-track hop ~:430, batch hop ~:458, progress callbacks ~:450-456, rollback ~:475-478, `finishFreeze` ~:508-512, `runOnFxThreadAndWait` ~:543, `ProgressAwareBatchFreezeAction` ~:590-655); `FreezeTrackAction.execute()` ~:47-48; `TrackFreezeService` (`TrackBouncer.bounce` ~:121, `chain.processOffline` ~:131); `EffectsChain.processOffline` contract ~:409; `RenderInPlaceService` ~:144 and `RenderInPlaceAction.execute()` ~:61; `TaskProgressIndicator.update` ~:120.
 
+## Note from Story 340
+
+Story 340 does not move the freeze, but it changes what a freeze meets. While a stream is open the render thread enters every channel's chain guard on every block, with the transport stopped too (`MixerChannel.drainInsertParameters`, from `RenderPipeline.renderBlock`), so a freeze's `EffectsChain.processOffline` on the FX thread runs the same processors, and changes the chain's plain `renderDepth` counter in `enterRender` and `leaveRender`, beside the audio thread. Since story 340 the render calls each insert's own processor, not the live fault wrapper: whatever an insert's plugin throws in it, its parameter application included, fails the freeze as an `InsertRenderException`, the status reads `Freeze failed: <slot> (<channel> / Insert <n>) had an error (<detail>). <track> was not frozen.`, and the live slot is not bypassed, counted or reported (story 340, ruling R5). A batch that fails part-way keeps the tracks it froze before the failure frozen, with no undo step (`UndoManager.execute` pushes nothing when `execute()` throws), and its status names only the failed track; this story's "Failure mid-batch" test changes that.
+
+Story 340's Known limits that name this story, in full:
+- Freezing a track while a stream is open runs the track's live chain on the FX thread beside the audio thread, which enters the same chain every block.
+- A batch freeze stops at the first track whose insert fails: the tracks before it stay frozen, with correct audio but no undo step (each unfreezes on its own), that track and the tracks after it are not frozen, and the status names only the failed track.
+
 ## Status
 
 - Deferred

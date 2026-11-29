@@ -47,6 +47,14 @@ These tests are binding acceptance criteria. They run headless, and none of them
 - Design references: Failure Surfacing book §2.6 "State never lies; copy never overstates".
 - Cross-refs: story 333 (the edit gate the fault log's Re-enable reads).
 
+## Note from Story 340
+
+Story 340 gave the slot a fault state apart from the person's bypass: `InsertSlot` keeps both in one atomic field (`ACTIVE`, `BYPASSED`, `FAULTED`), `isFaulted()` reads it, and `isBypassed()` is true in both bypassed states, so `ProjectSerializer` still saves a fault as a bypass; a save can read `isFaulted()`. The one field does not remember a user's bypass under a fault: a parameter fault of an insert the person had already bypassed makes it faulted, and Re-enable then un-bypasses it (one of story 340's Known limits); the same holds for a bypass the person makes in the instant of a fault: the insert ends faulted, and Re-enable makes it active (story 340, ruling R13). A bypass the person makes in the instant of a fault is the person's bypass. Quarantine no longer exists. The Motivation's `slot.setBypassed(true)` on a fault is now `InsertSlot.markFaulted()`, and a re-enable (`PluginInvocationSupervisor.reenable(InsertSlot)`) resets the plugin first; the rack's toggle, an editor's bypass and undo or redo of a bypass edit on a faulted slot are re-enables too. The rack still shows a faulted insert as bypassed (one of story 340's Known limits).
+
+Story 340's Known limits that name this story, in full:
+- The rack shows a faulted insert as bypassed, like a user's bypass, and its open editor shows no audio fault; the fault shows in the toast and the Plugin Fault Log.
+- A parameter error from an insert the person had already bypassed, or a fault in the instant the person bypasses an insert, reads 'was bypassed after an error', and its Re-enable un-bypasses that insert.
+
 ## Status
 
 - Deferred

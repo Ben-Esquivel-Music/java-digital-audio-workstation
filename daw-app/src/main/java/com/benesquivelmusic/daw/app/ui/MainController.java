@@ -3723,6 +3723,8 @@ public final class MainController {
         if (previous != next && atmosAbStage != null) atmosAbStage.close();
         project = next;
         if (previous != next) {
+            // The replaced project keeps its supervisor: its last blocks stay supervised.
+            superviseProjectPlugins(next, pluginSupervisor);
             // Ruling R10, for every door that replaces the project: the selection names the replaced project's
             // clips, tracks and time range, so it never carries into the next one (the studio engineer's
             // app-fix-2 review S2).
@@ -4484,12 +4486,30 @@ public final class MainController {
             pluginSupervisor = new PluginInvocationSupervisor();
             pluginFaultUiController = new PluginFaultUiController(pluginSupervisor, notificationBar, dispatcher(),
                     this::projectActionsAllowed);
-            // Mixer.setPluginSupervisor both installs the supervisor on every
-            // current channel/bus/master AND remembers it so channels added
-            // later (new tracks, return buses) inherit it automatically.
-            project.getMixer().setPluginSupervisor(pluginSupervisor);
+            superviseProjectPlugins(project, pluginSupervisor);
         } catch (RuntimeException e) {
             LOG.log(Level.WARNING, "Failed to initialize plugin fault supervisor", e);
+        }
+    }
+
+    /**
+     * Installs the window's plugin supervisor on {@code project}'s mixer: the
+     * startup project, and every project a door installs through
+     * {@code replacePluginProject} — New, Close, Open, recovery, import,
+     * snapshot restore and roll-back — so a plugin that throws on the audio
+     * thread in any project is bypassed and reported instead of stopping the
+     * stream. {@link com.benesquivelmusic.daw.core.mixer.Mixer#setPluginSupervisor}
+     * installs it on every current channel, return bus and the master, and
+     * channels added later inherit it. A {@code null} supervisor — fault
+     * isolation failed to start — leaves the mixer as it is.
+     * Package-private + {@code static} for tests.
+     *
+     * @param project    the project the window installs
+     * @param supervisor the window's supervisor, or {@code null}
+     */
+    static void superviseProjectPlugins(DawProject project, PluginInvocationSupervisor supervisor) {
+        if (supervisor != null) {
+            project.getMixer().setPluginSupervisor(supervisor);
         }
     }
 

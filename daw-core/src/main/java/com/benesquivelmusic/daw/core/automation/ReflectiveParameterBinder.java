@@ -158,6 +158,9 @@ public final class ReflectiveParameterBinder {
      * gave up on, and throws that exception if the value is rejected again
      * (story 337, ruling E74).</p>
      *
+     * <p>A binding of an {@linkplain InsertSlot#isFaulted() faulted} insert is
+     * skipped on every thread until the insert is re-enabled.</p>
+     *
      * @param channel     the channel to apply automation to
      * @param automation  the track's automation data
      * @param timeInBeats the current transport position in beats
@@ -186,7 +189,9 @@ public final class ReflectiveParameterBinder {
         boolean onRenderThread = Thread.currentThread() instanceof RenderThread;
         for (int i = 0, n = array.length; i < n; i++) {
             ParameterBinding b = array[i];
-            if (onRenderThread && b.disabled) {
+            // Story 340, ruling R12a: a faulted slot's setter is not called
+            // until a re-enable has reset its plugin.
+            if ((onRenderThread && b.disabled) || b.slot.isFaulted()) {
                 continue;
             }
             AutomationLane lane = automation.getPluginLane(b.target);
@@ -231,7 +236,8 @@ public final class ReflectiveParameterBinder {
         List<ParameterBinding> out = new ArrayList<>();
         List<PluginParameterTarget> targets = new ArrayList<>();
         for (int slotIndex = 0; slotIndex < slots.size(); slotIndex++) {
-            Object processor = slots.get(slotIndex).getProcessor();
+            InsertSlot slot = slots.get(slotIndex);
+            Object processor = slot.getProcessor();
             if (processor == null) {
                 continue;
             }
@@ -255,7 +261,7 @@ public final class ReflectiveParameterBinder {
                 PluginParameterTarget target = new PluginParameterTarget(
                         instanceId, p.id, displayName, p.min, p.max, p.defaultValue,
                         p.unit == null ? "" : p.unit);
-                out.add(new ParameterBinding(slotIndex, p.id, p.min, p.max, setter, target));
+                out.add(new ParameterBinding(slot, slotIndex, p.id, p.min, p.max, setter, target));
                 targets.add(target);
             }
         }
@@ -327,6 +333,7 @@ public final class ReflectiveParameterBinder {
      * {@code double} argument and allocates nothing on the happy path.
      */
     private static final class ParameterBinding {
+        final InsertSlot slot;
         final int slotIndex;
         final int paramId;
         final double min;
@@ -341,8 +348,9 @@ public final class ReflectiveParameterBinder {
          */
         boolean disabled;
 
-        ParameterBinding(int slotIndex, int paramId, double min, double max,
+        ParameterBinding(InsertSlot slot, int slotIndex, int paramId, double min, double max,
                          MethodHandle setter, PluginParameterTarget target) {
+            this.slot = slot;
             this.slotIndex = slotIndex;
             this.paramId = paramId;
             this.min = min;

@@ -2603,6 +2603,11 @@ public final class RenderPipeline {
                                                     String instanceId) {
         for (int i = 0, n = inserts.size(); i < n; i++) {
             InsertSlot slot = inserts.get(i);
+            // Story 340, ruling R12a: no code of a faulted slot's plugin runs
+            // here, its descriptor included, until a re-enable has reset it.
+            if (slot.isFaulted()) {
+                continue;
+            }
             DawPlugin plugin = slot.getPlugin();
             if (plugin != null
                     && instanceId.equals(plugin.getDescriptor().id())) {

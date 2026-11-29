@@ -8,6 +8,7 @@ import com.benesquivelmusic.daw.app.ui.metering.MeterFeed;
 import com.benesquivelmusic.daw.app.ui.theme.ThemeManager;
 import com.benesquivelmusic.daw.app.ui.views.DetachPluginRequestedEvent;
 import com.benesquivelmusic.daw.core.plugin.PluginInvocationSupervisor;
+import com.benesquivelmusic.daw.core.plugin.PluginResolution;
 import com.benesquivelmusic.daw.core.plugin.parameter.ABComparison;
 import com.benesquivelmusic.daw.core.plugin.parameter.BuiltInEffectPresets;
 import com.benesquivelmusic.daw.core.mixer.InsertSlot;
@@ -97,7 +98,7 @@ import java.util.logging.Logger;
  * {@code render}, {@code detach} — runs inside a {@link Throwable}-catching
  * harness. On a fault the session routes the trace to
  * {@link PluginInvocationSupervisor#reportUiFault} (editor faults never
- * quarantine the audio processor — §6.6 "only the editor is disabled"),
+ * bypass the audio processor — §6.6 "only the editor is disabled"),
  * shows the fault banner, and — when the fault killed the body — swaps in the
  * {@code editor-fault-placeholder} so the user always sees an editor. A fault
  * during a canvas {@code render} substitutes the body exactly once (guarded,
@@ -164,6 +165,11 @@ public final class PluginEditorSession {
     /** Chrome strings (Skill §14) — {@code Locale.ROOT}, EditorFrameSkin idiom. */
     private static final ResourceBundle MESSAGES = ResourceBundle.getBundle(
             "com.benesquivelmusic.daw.app.i18n.Messages", Locale.ROOT);
+
+    /** The fault banner when the body was replaced by the placeholder. */
+    private static final String SUBSTITUTED_BANNER = "editor.frame.fault.bannerFormat";
+    /** The fault banner when the editor kept its body (a hints or getParameters fault). */
+    private static final String KEPT_BANNER = "editor.frame.fault.bannerFormat.kept";
 
     /** Bounds the host clamps an opted-in animation rate into (§6.3). */
     private static final double MIN_FPS = 1.0;
@@ -313,6 +319,12 @@ public final class PluginEditorSession {
         bypassed = now;
         int index = channel.getInsertSlots().indexOf(slot);
         if (index >= 0) channel.setInsertBypassed(index, now);
+        if (slot.isBypassed() != now) {
+            // A faulted plugin whose reset threw stays bypassed: the frame shows the slot again
+            // (story 340, ruling R4a).
+            bypassed = slot.isBypassed();
+            frame.setBypassed(slot.isBypassed());
+        }
     }
 
     // ── Per-build editor state (replaced wholesale by a reload) ──────────
@@ -392,7 +404,7 @@ public final class PluginEditorSession {
             vendor = descriptor.vendor();
         } catch (Throwable t) {
             id = plugin.getClass().getName();
-            name = plugin.getClass().getSimpleName();
+            name = PluginResolution.FailedToLoad.className(plugin.getClass());
             vendor = "";
             descriptorFault = t;
         }
@@ -809,7 +821,7 @@ public final class PluginEditorSession {
     /** §6.6 — the host-substituted faulted editor: banner + placeholder, never a void. */
     private void buildFaultedBody(PluginEditorFactory.Faulted faulted) {
         bodyFaulted = true;
-        faultBanner(faulted.hint(), faulted.cause());
+        showFaultBanner(SUBSTITUTED_BANNER, faulted.hint(), faulted.cause());
         frame.setBody(buildFaultPlaceholder());
     }
 
@@ -836,7 +848,7 @@ public final class PluginEditorSession {
             return;
         }
         bodyFaulted = true;
-        faultBanner(phase, t);
+        showFaultBanner(SUBSTITUTED_BANNER, phase, t);
         frame.setBody(buildFaultPlaceholder());
         grid = null;
         teardownPanel();
@@ -845,19 +857,24 @@ public final class PluginEditorSession {
 
     /**
      * Banner + fault-log routing without substituting the body — for faults
-     * with a viable fallback (hints, getParameters) and the §4.8 posted-fault
-     * channel.
+     * with a viable fallback (hints, getParameters). Its text does not say
+     * the editor was substituted, since it was not.
      */
     private void faultBanner(String phase, Throwable t) {
+        showFaultBanner(KEPT_BANNER, phase, t);
+    }
+
+    /** Reports {@code t} and shows the banner {@code key} names, naming its class by story 334's class rule. */
+    private void showFaultBanner(String key, String phase, Throwable t) {
         reportToSupervisor(t);
-        frame.setFaultMessage(String.format(Locale.ROOT,
-                msg("editor.frame.fault.bannerFormat"),
-                displayName, t.getClass().getSimpleName(), phase));
+        frame.setFaultMessage(String.format(Locale.ROOT, msg(key),
+                displayName, PluginResolution.FailedToLoad.className(t.getClass()), phase));
     }
 
     /**
      * Routes a fault to the {@link PluginInvocationSupervisor} (§6.6 — editor
-     * faults are logged and published but never quarantine the audio side).
+     * faults are logged and published but never bypass the audio side), named
+     * by the editor's display name and placed at its slot, if it has one.
      * Tolerates a missing supervisor: the deps member and its supplier result
      * may both be {@code null}.
      */
@@ -865,7 +882,7 @@ public final class PluginEditorSession {
         PluginInvocationSupervisor supervisor =
                 deps.faultSupervisor() == null ? null : deps.faultSupervisor().get();
         if (supervisor != null) {
-            supervisor.reportUiFault(faultReportId, t);
+            supervisor.reportUiFault(displayName, slot, t);
         }
         LOG.log(Level.WARNING, "Plugin editor fault [" + faultReportId + "]", t);
     }
@@ -881,7 +898,7 @@ public final class PluginEditorSession {
         reportToSupervisor(error);
         frame.setFaultMessage(String.format(Locale.ROOT,
                 msg("editor.frame.fault.postedFormat"),
-                hint, error.getClass().getSimpleName()));
+                hint, PluginResolution.FailedToLoad.className(error.getClass())));
     }
 
     /** §6.6 {@code [Reload]} — tear the body down and re-run the whole pipeline. */

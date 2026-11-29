@@ -109,6 +109,39 @@ class EditorFaultHarnessShowsBannerTest {
         assertThat(frame.lookup(".editor-fault-placeholder")).isNotNull();
     }
 
+    @Test
+    @DisplayName("a banner names an anonymous exception class by its full class name")
+    void aBannerNamesAnAnonymousExceptionClassByItsFullName() {
+        RuntimeException anonymous = new IllegalStateException("boom in panel") { };
+        PluginEditorFactory.Panel panel = new PluginEditorFactory.Panel() {
+            @Override
+            public Region createPanel(EditorContext context) {
+                throw anonymous;
+            }
+        };
+
+        session = openSession(new FakeDawPlugin("fault.anonymous", () -> panel));
+
+        assertThat(session.frame().getFaultMessage()).contains(anonymous.getClass().getName() + " in createPanel()");
+    }
+
+    @Test
+    @DisplayName("a fault the editor posts names an anonymous exception class by its full class name")
+    void aPostedFaultNamesAnAnonymousExceptionClassByItsFullName() {
+        RuntimeException anonymous = new IllegalStateException("preset unreadable") { };
+        PluginEditorFactory.Panel panel = new PluginEditorFactory.Panel() {
+            @Override
+            public Region createPanel(EditorContext context) {
+                context.postFault(anonymous, "The preset could not be loaded");
+                return new Region();
+            }
+        };
+
+        session = openSession(new FakeDawPlugin("fault.posted", () -> panel));
+
+        assertThat(session.frame().getFaultMessage()).contains("(" + anonymous.getClass().getName() + ")");
+    }
+
     // ── Banner [ⓘ] routes to the host fault log (§6.6) ────────────────────
 
     @Test

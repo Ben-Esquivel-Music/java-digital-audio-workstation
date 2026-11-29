@@ -19,12 +19,11 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Covers {@link PluginInvocationSupervisor#reportUiFault(String, Throwable)} —
+ * Covers {@link PluginInvocationSupervisor#reportUiFault(String, InsertSlot, Throwable)} —
  * story 301's editor fault harness (Plugin View Design Book §2.7, §6.6).
  * Editor-side faults flow to the fault log and the publisher like audio-side
- * faults, but never increment the session fault count and can never
- * quarantine the audio slot: only the editor is disabled, the audio processor
- * keeps running.
+ * faults, but never increment the session fault count and never bypass the
+ * audio slot: only the editor is disabled, the audio processor keeps running.
  */
 class PluginInvocationSupervisorUiFaultTest {
 
@@ -46,11 +45,11 @@ class PluginInvocationSupervisorUiFaultTest {
     }
 
     @Test
-    void reportUiFaultShouldPublishAndLogFaultWithoutQuarantine() throws Exception {
+    void reportUiFaultShouldPublishAndLogFaultWithoutBypassing() throws Exception {
         CollectingSubscriber subscriber = new CollectingSubscriber(1);
         supervisor.publisher().subscribe(subscriber);
 
-        supervisor.reportUiFault("WavyVisualizer", new IllegalStateException("editor kaboom"));
+        supervisor.reportUiFault("WavyVisualizer", null, new IllegalStateException("editor kaboom"));
 
         assertThat(subscriber.latch.await(2, TimeUnit.SECONDS)).isTrue();
         PluginFault fault = subscriber.faults.getFirst();
@@ -58,7 +57,7 @@ class PluginInvocationSupervisorUiFaultTest {
         assertThat(fault.exceptionClass()).isEqualTo(IllegalStateException.class.getName());
         assertThat(fault.message()).isEqualTo("editor kaboom");
         assertThat(fault.stackTrace()).contains("IllegalStateException");
-        assertThat(fault.quarantined()).isFalse();
+        assertThat(fault.source()).isEqualTo(PluginFault.Source.EDITOR);
         assertThat(fault.faultCountThisSession()).isZero();
 
         // Drain thread writes the log file BEFORE publishing to subscribers,
@@ -73,28 +72,10 @@ class PluginInvocationSupervisorUiFaultTest {
         CollectingSubscriber subscriber = new CollectingSubscriber(1);
         supervisor.publisher().subscribe(subscriber);
 
-        supervisor.reportUiFault("CountFree", new RuntimeException("boom"));
+        supervisor.reportUiFault("CountFree", null, new RuntimeException("boom"));
 
         assertThat(subscriber.latch.await(2, TimeUnit.SECONDS)).isTrue();
         assertThat(supervisor.getFaultCount("CountFree")).isZero();
-    }
-
-    @Test
-    void repeatedUiFaultsShouldNeverQuarantine() throws Exception {
-        int reports = PluginInvocationSupervisor.QUARANTINE_THRESHOLD + 2;
-        CollectingSubscriber subscriber = new CollectingSubscriber(reports);
-        supervisor.publisher().subscribe(subscriber);
-
-        for (int i = 0; i < reports; i++) {
-            supervisor.reportUiFault("StubbornEditor", new RuntimeException("editor fault #" + i));
-        }
-
-        assertThat(subscriber.latch.await(2, TimeUnit.SECONDS)).isTrue();
-        assertThat(supervisor.isQuarantined("StubbornEditor")).isFalse();
-        assertThat(supervisor.getFaultCount("StubbornEditor")).isZero();
-        assertThat(subscriber.faults)
-                .hasSize(reports)
-                .allSatisfy(fault -> assertThat(fault.quarantined()).isFalse());
     }
 
     @Test
@@ -109,7 +90,7 @@ class PluginInvocationSupervisorUiFaultTest {
         // Audio-sourced fault first: increments the session count to 1.
         supervised.process(new float[][]{{0f}}, new float[][]{{0f}}, 1);
         // Editor-sourced fault second: reads the count, never increments it.
-        supervisor.reportUiFault("MixedSource", new RuntimeException("editor boom"));
+        supervisor.reportUiFault("MixedSource", slot, new RuntimeException("editor boom"));
 
         assertThat(subscriber.latch.await(2, TimeUnit.SECONDS)).isTrue();
         assertThat(supervisor.getFaultCount("MixedSource")).isEqualTo(1);
@@ -120,7 +101,7 @@ class PluginInvocationSupervisorUiFaultTest {
         PluginFault uiFault = subscriber.faults.get(1);
         assertThat(uiFault.exceptionClass()).isEqualTo(RuntimeException.class.getName());
         assertThat(uiFault.faultCountThisSession()).isEqualTo(1);
-        assertThat(uiFault.quarantined()).isFalse();
+        assertThat(uiFault.source()).isEqualTo(PluginFault.Source.EDITOR);
     }
 
     // --- helpers ---

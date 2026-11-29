@@ -69,7 +69,6 @@ class PluginInvocationSupervisorTest {
         assertThat(fault.exceptionClass()).isEqualTo(IllegalStateException.class.getName());
         assertThat(fault.message()).isEqualTo("kaboom");
         assertThat(fault.stackTrace()).contains("IllegalStateException");
-        assertThat(fault.quarantined()).isFalse();
     }
 
     @Test
@@ -89,37 +88,6 @@ class PluginInvocationSupervisorTest {
         assertThat(out[1]).containsExactly(0.0, 0.0);
         assertThat(slot.isBypassed()).isTrue();
         assertThat(subscriber.latch.await(2, TimeUnit.SECONDS)).isTrue();
-    }
-
-    @Test
-    void shouldQuarantinePluginAfterThresholdFaults() throws Exception {
-        int expectedFaults = PluginInvocationSupervisor.QUARANTINE_THRESHOLD + 1;
-        CollectingSubscriber subscriber = new CollectingSubscriber(expectedFaults);
-        supervisor.publisher().subscribe(subscriber);
-
-        InsertSlot slot = new InsertSlot("Flaky", new ThrowingProcessor(new RuntimeException("bad")));
-        AudioProcessor supervised = supervisor.supervise(slot, slot.getProcessor());
-
-        float[][] in = new float[][]{{0f}};
-        float[][] out = new float[][]{{0f}};
-
-        for (int i = 0; i < expectedFaults; i++) {
-            // Un-bypass between iterations so we simulate the user re-arming
-            // the slot (or a different code path reusing the wrapper).
-            slot.setBypassed(false);
-            supervised.process(in, out, 1);
-        }
-
-        assertThat(subscriber.latch.await(2, TimeUnit.SECONDS)).isTrue();
-        assertThat(supervisor.getFaultCount("Flaky")).isEqualTo(expectedFaults);
-        assertThat(supervisor.isQuarantined("Flaky")).isTrue();
-
-        PluginFault last = subscriber.faults.get(expectedFaults - 1);
-        assertThat(last.quarantined()).isTrue();
-
-        supervisor.clearQuarantine("Flaky");
-        assertThat(supervisor.isQuarantined("Flaky")).isFalse();
-        assertThat(supervisor.getFaultCount("Flaky")).isZero();
     }
 
     @Test
@@ -222,34 +190,6 @@ class PluginInvocationSupervisorTest {
     }
 
     @Test
-    void reenableByPluginIdShouldClearQuarantineOnly() throws Exception {
-        CollectingSubscriber subscriber = new CollectingSubscriber(1);
-        supervisor.publisher().subscribe(subscriber);
-
-        InsertSlot slot = new InsertSlot("Reenabled", new ThrowingProcessor(new RuntimeException("boom")));
-        AudioProcessor supervised = supervisor.supervise(slot, slot.getProcessor());
-        supervised.process(new float[][]{{0f}}, new float[][]{{0f}}, 1);
-
-        assertThat(subscriber.latch.await(2, TimeUnit.SECONDS)).isTrue();
-        assertThat(slot.isBypassed()).isTrue();
-
-        // reenable(String) only clears quarantine — it does NOT un-bypass
-        // because the pluginId may identify a type shared by multiple slots.
-        boolean reenabled = supervisor.reenable("Reenabled");
-
-        assertThat(reenabled).isFalse();
-        // Bypass state unchanged — caller must use reenable(InsertSlot) for that
-        assertThat(slot.isBypassed()).isTrue();
-        assertThat(supervisor.isQuarantined("Reenabled")).isFalse();
-        assertThat(supervisor.getFaultCount("Reenabled")).isZero();
-    }
-
-    @Test
-    void reenableByUnknownPluginIdReturnsFalse() {
-        assertThat(supervisor.reenable("never-registered")).isFalse();
-    }
-
-    @Test
     void shouldCatchErrorAndStillBypassSlot() throws Exception {
         CollectingSubscriber subscriber = new CollectingSubscriber(1);
         supervisor.publisher().subscribe(subscriber);
@@ -312,7 +252,55 @@ class PluginInvocationSupervisorTest {
                         + " — session continued but the JVM may be unstable");
     }
 
+    /**
+     * Story 340: an audio fault whose throwable cannot give its message or
+     * print its stack trace is still logged and shown, and the fault after it
+     * is too.
+     */
+    @Test
+    void aFaultWhoseThrowableCannotDescribeItselfIsKeptAndTheNextFaultStillArrives() throws Exception {
+        CollectingSubscriber subscriber = new CollectingSubscriber(2);
+        supervisor.publisher().subscribe(subscriber);
+        MixerChannel channel = new MixerChannel("Fault track");
+        channel.setPluginSupervisor(supervisor);
+        InsertSlot unreadable = new InsertSlot("Unreadable", new ThrowingProcessor(new IllegalStateException()));
+        InsertSlot ordinary = new InsertSlot("Ordinary", new ThrowingProcessor(new IllegalStateException()));
+        channel.addInsert(unreadable);
+        channel.addInsert(ordinary);
+
+        supervisor.reportAudioFault(unreadable, new UndescribableException());
+        supervisor.reportAudioFault(ordinary, new IllegalStateException("ordinary fault"));
+
+        assertThat(subscriber.latch.await(5, TimeUnit.SECONDS)).as("both faults were published").isTrue();
+        assertThat(subscriber.faults).extracting(PluginFault::slot).containsExactly(unreadable, ordinary);
+        PluginFault first = subscriber.faults.getFirst();
+        assertThat(first.exceptionClass()).isEqualTo(UndescribableException.class.getName());
+        assertThat(first.source()).isEqualTo(PluginFault.Source.AUDIO);
+        assertThat(subscriber.faults.get(1).message()).isEqualTo("ordinary fault");
+        List<String> lines = Files.readAllLines(faultLog);
+        assertThat(lines).as("one log line per fault").hasSize(2);
+        assertThat(lines.getFirst()).startsWith("{").endsWith("}")
+                .contains("\"slot\":\"Unreadable\"")
+                .contains("\"exceptionClass\":\"" + UndescribableException.class.getName() + "\"");
+        assertThat(lines.get(1)).startsWith("{").endsWith("}")
+                .contains("\"slot\":\"Ordinary\"")
+                .contains("\"message\":\"ordinary fault\"");
+    }
+
     // --- helpers ---
+
+    /** A plugin's throwable whose own describing code throws. */
+    private static final class UndescribableException extends RuntimeException {
+        @Override public String getMessage() { throw new IllegalStateException("no message"); }
+        @Override public String getLocalizedMessage() { throw new IllegalStateException("no message"); }
+        @Override public String toString() { throw new IllegalStateException("no text"); }
+        @Override public void printStackTrace(java.io.PrintWriter writer) {
+            throw new IllegalStateException("no stack trace");
+        }
+        @Override public void printStackTrace(java.io.PrintStream stream) {
+            throw new IllegalStateException("no stack trace");
+        }
+    }
 
     private static final class ThrowingProcessor implements AudioProcessor {
         private final RuntimeException error;

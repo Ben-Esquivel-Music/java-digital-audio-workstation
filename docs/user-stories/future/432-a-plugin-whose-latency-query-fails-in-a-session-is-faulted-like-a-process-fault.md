@@ -57,6 +57,12 @@ The review of story 334's pull request found one more, in the drain this story's
 
 - **A fault whose exception cannot be read.** `PluginInvocationSupervisor`'s `plugin-fault-drain` thread reads each queued fault's exception off the audio thread (`materialize`: its stack trace and `getMessage()`), and its loop's guard catches `RuntimeException`, not an `Error`. An exception whose reading throws an `Error` — a `NoClassDefFoundError` for one that needs a class only its plugin's JAR holds, once its insert was removed and its class loader closed before the drain reached it — ends the drain thread, and no later fault of any plugin is written to the fault log or published. With this story, the drain survives whatever reading a fault throws, the virtual machine's own error excepted, and a fault whose exception cannot be read is still written and published, named by its class. Fault check, run once, turning a test red: the loop's guard narrowed back to `RuntimeException`.
 
+## Note from Story 340
+
+The drain thread still asks every slot for its latency when it evicts a faulted insert: its rebuild of the owning chain runs `Mixer.recalculateDelayCompensation` (through `MixerChannel.rebuildEffectsChain`), so a latency query that throws there leaves the evicted insert passed through, with no line in the fault log, no row and no toast (one of story 340's Known limits). The second bullet of the Note from Story 334 is built in story 340: the `plugin-fault-drain` loop catches every `Throwable` and goes on, its own log call is guarded, a message that cannot be read is kept as none and a stack trace as far as it printed, so a fault whose exception cannot be read is still written and published, named by its class. Story 340 added no test for it. One case is left: a plugin's `Error` that throws again while the drain thread logs it at SEVERE loses that one fault's eviction, row and toast.
+
+Story 340's Known limit that names this story, in full: a fault whose eviction rebuild throws (a latency query) leaves the insert passed through with no toast, no row, no line in `~/.daw/plugin-faults.log` and no count; the application log records only the rebuild's own failure.
+
 ## Status
 
 - Deferred

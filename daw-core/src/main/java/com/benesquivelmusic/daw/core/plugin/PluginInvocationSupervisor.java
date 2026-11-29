@@ -1,7 +1,10 @@
 package com.benesquivelmusic.daw.core.plugin;
 
+import com.benesquivelmusic.daw.core.mixer.InsertLocation;
 import com.benesquivelmusic.daw.core.mixer.InsertSlot;
 import com.benesquivelmusic.daw.sdk.audio.AudioProcessor;
+import com.benesquivelmusic.daw.sdk.plugin.DawPlugin;
+import com.benesquivelmusic.daw.sdk.plugin.PluginDescriptor;
 
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -29,15 +32,18 @@ import java.util.logging.Logger;
  *
  * <p>The supervisor returns an {@link AudioProcessor} wrapper for each
  * {@link InsertSlot}. On any {@link Throwable} thrown by the delegate, the
- * wrapper zeroes the slot's output buffer, flips the slot's bypass flag, and
- * enqueues a lightweight fault marker for a dedicated daemon thread to
- * publish and persist asynchronously — keeping the real-time path
- * allocation-free.</p>
+ * wrapper zeroes the slot's output buffer, {@linkplain InsertSlot#markFaulted()
+ * faults} the slot — which bypasses it: the audio thread calls neither its
+ * processing, nor its parameter drain, nor an automation lane's setter of its
+ * plugin again until it is re-enabled — and enqueues a
+ * lightweight fault marker for a dedicated daemon thread. That thread rebuilds
+ * the owning chain without the slot, then persists and publishes the fault,
+ * keeping the real-time path allocation-free while nothing throws.</p>
  *
- * <p>After more than {@value #QUARANTINE_THRESHOLD} faults for the same
- * plugin id within a session the plugin is marked {@link PluginFault#quarantined()
- * quarantined}; callers can {@link #clearQuarantine(String)} to reset the
- * counter and {@link #reenable(InsertSlot)} to un-bypass the slot.</p>
+ * <p>A faulted slot stays bypassed until it is {@linkplain #reenable(InsertSlot)
+ * re-enabled}: its plugin is reset first, and the re-enable is published on
+ * {@link #reenabled()}. The fault count per plugin id is kept for the session
+ * and never reset; nothing refuses a re-enable at any count.</p>
  *
  * <p><strong>Limitations:</strong> JVM-level failures such as
  * {@link OutOfMemoryError} (on large allocations) or
@@ -53,15 +59,12 @@ public final class PluginInvocationSupervisor {
 
     private static final Logger LOG = Logger.getLogger(PluginInvocationSupervisor.class.getName());
 
-    /** After this many faults for a single plugin id, the slot stays bypassed. */
-    public static final int QUARANTINE_THRESHOLD = 3;
-
     /** Sentinel pushed into the work queue to signal shutdown to the drain thread. */
-    private static final PendingFault SHUTDOWN = new PendingFault(null, null, null, false, null);
+    private static final PendingFault SHUTDOWN = new PendingFault(null, null, null, null, null);
 
     private final SubmissionPublisher<PluginFault> publisher = new SubmissionPublisher<>();
+    private final SubmissionPublisher<PluginReenabled> reenabledPublisher = new SubmissionPublisher<>();
     private final Map<String, AtomicInteger> faultCounts = new ConcurrentHashMap<>();
-    private final Map<String, Boolean> quarantined = new ConcurrentHashMap<>();
 
     // Unbounded queue so the RT catch block never blocks or allocates beyond
     // a single LinkedBlockingQueue Node per event; drain thread does all I/O.
@@ -102,40 +105,48 @@ public final class PluginInvocationSupervisor {
     }
 
     /**
-     * Wraps {@code delegate} so that any exception is caught and the slot
-     * bypassed. The returned processor is safe to insert into the channel's
+     * Returns the {@link Flow.Publisher} that emits one {@link PluginReenabled}
+     * event per faulted slot whose plugin was reset and put back in its chain.
+     * Subscribers marshal to their preferred thread.
+     */
+    public Flow.Publisher<PluginReenabled> reenabled() {
+        return reenabledPublisher;
+    }
+
+    /**
+     * Wraps {@code delegate} so that anything it throws faults the slot. The
+     * returned processor is safe to insert into the channel's
      * {@link com.benesquivelmusic.daw.core.audio.EffectsChain EffectsChain}.
      */
     public AudioProcessor supervise(InsertSlot slot, AudioProcessor delegate) {
         Objects.requireNonNull(slot, "slot must not be null");
         Objects.requireNonNull(delegate, "delegate must not be null");
-        SupervisedProcessor wrapper = new SupervisedProcessor(slot, delegate);
-        return wrapper;
+        return new SupervisedProcessor(slot, delegate);
     }
 
     /**
      * Reports a fault raised by a plugin's <em>editor</em> (FX-thread UI code)
      * rather than its supervised audio processor — story 301's editor fault
      * harness (Plugin View Design Book §2.7, §6.6). The fault is formatted,
-     * appended to the fault log and published to {@link #publisher()} exactly
-     * like an audio-side fault, but it does <strong>not</strong> increment the
-     * plugin's session fault count and can never quarantine the slot: only the
+     * appended to the fault log and published to {@link #publisher()} like an
+     * audio-side fault, but it does <strong>not</strong> increment the
+     * plugin's session fault count and never bypasses the slot: only the
      * editor is disabled, the audio processor keeps running (§6.6).
      *
      * <p>Safe to call from any thread; the heavy formatting and I/O run on the
      * supervisor's drain thread. A no-op after {@link #close()}.</p>
      *
-     * @param pluginId  stable identifier for the plugin whose editor faulted;
-     *                  must not be {@code null}
-     * @param throwable the throwable the editor raised; must not be {@code null}
+     * @param editorName the name the editor's title shows; must not be {@code null}
+     * @param slot       the insert the editor edits, or {@code null} when it has none
+     * @param throwable  the throwable the editor raised; must not be {@code null}
      */
-    public void reportUiFault(String pluginId, Throwable throwable) {
-        Objects.requireNonNull(pluginId, "pluginId must not be null");
+    public void reportUiFault(String editorName, InsertSlot slot, Throwable throwable) {
+        Objects.requireNonNull(editorName, "editorName must not be null");
         Objects.requireNonNull(throwable, "throwable must not be null");
         if (!running) {
             return; // closed — the drain thread is gone, nothing would consume it
         }
-        faultQueue.offer(new PendingFault(pluginId, throwable, Instant.now(), true, null));
+        faultQueue.offer(new PendingFault(PluginFault.Source.EDITOR, slot, throwable, Instant.now(), editorName));
     }
 
     /** Returns the fault count recorded for {@code pluginId} in this session. */
@@ -144,60 +155,67 @@ public final class PluginInvocationSupervisor {
         return counter == null ? 0 : counter.get();
     }
 
-    /** Returns {@code true} if the plugin has exceeded the session quarantine threshold. */
-    public boolean isQuarantined(String pluginId) {
-        return Boolean.TRUE.equals(quarantined.get(pluginId));
+    /**
+     * Re-enables {@code slot} and republishes its owning channel's chain.
+     *
+     * <p>The slot is un-bypassed in one atomic step unless a fault bypassed
+     * it, so a slot no fault bypassed is un-bypassed with no reset and no
+     * event. A slot a fault bypassed, before this call or in the instant of
+     * that step, is reset first, through its own processor, while it is
+     * still faulted: the audio thread then calls none of its plugin's
+     * processing, parameter drain or automation setters, so no render is
+     * inside the plugin (story 340, rulings R4a and R14). If the reset
+     * throws, the slot stays bypassed and faulted, a
+     * {@linkplain PluginFault.Source#RESTART restart} fault is reported, and
+     * nothing is re-enabled. Otherwise its fault is cleared in one atomic
+     * step, its chain rebuilt, and then a {@link PluginReenabled} is
+     * published; when another re-enable cleared the fault first, the chain is
+     * rebuilt and nothing is published. A fault the audio thread stores after
+     * either step is a new fault, and the slot keeps it.</p>
+     *
+     * @param slot the slot to re-enable
+     * @return {@code false} when its plugin's reset threw and it stays bypassed
+     */
+    public boolean reenable(InsertSlot slot) {
+        Objects.requireNonNull(slot, "slot must not be null");
+        if (slot.unbypassUnlessFaulted()) {
+            slot.rebuildOwningChain();
+            return true;
+        }
+        try {
+            slot.getProcessor().reset();
+        } catch (Throwable failure) {
+            if (running) {
+                faultQueue.offer(new PendingFault(PluginFault.Source.RESTART, slot, failure, Instant.now(), null));
+            }
+            return false;
+        }
+        boolean cleared = slot.clearFaultAfterReset();
+        slot.rebuildOwningChain();
+        if (cleared && !reenabledPublisher.isClosed()) {
+            reenabledPublisher.offer(new PluginReenabled(slot, slot.location()), (subscriber, dropped) -> false);
+        }
+        return true;
     }
 
-    /** Clears the quarantine flag and fault counter for {@code pluginId}. */
-    public void clearQuarantine(String pluginId) {
-        quarantined.remove(pluginId);
-        AtomicInteger counter = faultCounts.get(pluginId);
-        if (counter != null) {
-            counter.set(0);
+    /**
+     * Faults {@code slot} for a throw from its plugin's code on the audio
+     * thread — its processing or a parameter callback — and hands the fault
+     * to the drain thread, once per fault. Calls no plugin code.
+     *
+     * @param slot    the slot whose plugin threw
+     * @param failure what it threw
+     */
+    public void reportAudioFault(InsertSlot slot, Throwable failure) {
+        if (slot.markFaulted()) {
+            // LinkedBlockingQueue.offer allocates one Node; the Instant and the
+            // PendingFault are the other allocations, all on the fault path only.
+            faultQueue.offer(new PendingFault(PluginFault.Source.AUDIO, slot, failure, Instant.now(), null));
         }
     }
 
     /**
-     * Re-enables a previously-bypassed slot and clears any quarantine flag
-     * for its resolved plugin id, then republishes its owning channel's chain.
-     */
-    public void reenable(InsertSlot slot) {
-        Objects.requireNonNull(slot, "slot must not be null");
-        slot.setBypassed(false);
-        clearQuarantine(SupervisedProcessor.resolvePluginId(slot));
-        slot.rebuildOwningChain();
-    }
-
-    /** Routes a live parameter callback fault through the same exact-slot eviction path. */
-    public void reportAudioFault(InsertSlot slot, Throwable failure) {
-        // InsertSlot de-duplicates setter faults, including writes made while bypassed.
-        slot.setBypassed(true);
-        faultQueue.offer(new PendingFault(SupervisedProcessor.resolvePluginId(slot), failure,
-                Instant.now(), false, slot));
-    }
-
-    /**
-     * Clears quarantine state for {@code pluginId}.
-     *
-     * <p>This overload intentionally does not un-bypass any slot because the
-     * resolved plugin id may identify a plugin type rather than a unique
-     * slot instance. When multiple slots host the same plugin type, using
-     * {@code pluginId} to re-enable a single slot can target the wrong
-     * instance. Callers that need to recover a specific slot must use
-     * {@link #reenable(InsertSlot)}.</p>
-     *
-     * @return {@code false}, because no specific slot instance is re-enabled
-     *         by plugin-type id alone
-     */
-    public boolean reenable(String pluginId) {
-        Objects.requireNonNull(pluginId, "pluginId must not be null");
-        clearQuarantine(pluginId);
-        return false;
-    }
-
-    /**
-     * Shuts down the drain thread and the event publisher. Intended for
+     * Shuts down the drain thread and the event publishers. Intended for
      * tests and graceful application shutdown. Remaining queued faults are
      * drained/persisted before the thread exits.
      */
@@ -213,6 +231,7 @@ public final class PluginInvocationSupervisor {
             Thread.currentThread().interrupt();
         }
         publisher.close();
+        reenabledPublisher.close();
     }
 
     // ── Drain thread: off-RT formatting + publishing + I/O ──────────────────
@@ -226,19 +245,22 @@ public final class PluginInvocationSupervisor {
                 }
                 // Defensive: SHUTDOWN is the only legitimate null-throwable
                 // sentinel; guard against future queue abuse by a bug elsewhere.
-                if (pending.throwable == null) {
+                if (pending.throwable() == null) {
                     continue;
                 }
+                String pluginId = pluginIdOf(pending);
                 // Story 337, ruling E26: a JVM-level Error from a supervised
                 // processor is logged HERE, on the drain thread, never on the
                 // render thread that caught it — the message is unchanged.
-                if (!pending.uiSourced() && pending.throwable instanceof Error err) {
-                    logJvmError(pending.pluginId(), err);
+                if (pending.source() != PluginFault.Source.EDITOR && pending.throwable() instanceof Error err) {
+                    logJvmError(pluginId, err);
                 }
-                if (pending.slot() != null) {
+                // A restart fault's slot never went back into the chain, and an
+                // editor fault bypasses nothing: only an audio fault is evicted.
+                if (pending.source() == PluginFault.Source.AUDIO) {
                     pending.slot().rebuildOwningChain();
                 }
-                PluginFault fault = materialize(pending);
+                PluginFault fault = materialize(pending, pluginId);
                 // Persist before publishing so a subscriber that latches on
                 // onNext can assert the log file exists (deterministic tests).
                 appendToLog(fault);
@@ -249,12 +271,46 @@ public final class PluginInvocationSupervisor {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
-            } catch (RuntimeException e) {
-                // Fail-soft: the drain thread must never die — a logging or
-                // publisher glitch cannot silence future faults.
-                LOG.log(Level.WARNING, "plugin fault drain loop error", e);
+            } catch (Throwable failure) {
+                // Fail-soft: the drain thread must never die. The body runs the
+                // plugin's own throwable (its message, its stack trace), which
+                // can throw anything; a logging or publisher glitch is caught too.
+                logDrainFailure(failure);
             }
         }
+    }
+
+    private static void logDrainFailure(Throwable failure) {
+        try {
+            LOG.log(Level.WARNING, "plugin fault drain loop error", failure);
+        } catch (Throwable _) {
+            // A plugin's throwable can throw again as it is logged; the next fault is drained regardless.
+        }
+    }
+
+    /**
+     * The plugin id a fault is counted and logged under: the slot's plugin's
+     * descriptor id, else the slot's name, else the editor's name. Reads the
+     * plugin's descriptor here, on the drain thread, never on the audio thread
+     * that caught the fault; a descriptor that cannot be read names the slot.
+     */
+    private static String pluginIdOf(PendingFault pending) {
+        InsertSlot slot = pending.slot();
+        if (slot == null) {
+            return pending.editorName();
+        }
+        DawPlugin plugin = slot.getPlugin();
+        if (plugin != null) {
+            try {
+                PluginDescriptor descriptor = plugin.getDescriptor();
+                if (descriptor != null) {
+                    return descriptor.id();
+                }
+            } catch (Throwable _) {
+                // The plugin's own code: whatever it throws, the fault is still named by its slot.
+            }
+        }
+        return slot.getName();
     }
 
     /**
@@ -270,39 +326,56 @@ public final class PluginInvocationSupervisor {
         LOG.log(Level.SEVERE, message, err);
     }
 
-    private PluginFault materialize(PendingFault pending) {
-        StringWriter sw = new StringWriter();
-        pending.throwable.printStackTrace(new PrintWriter(sw));
-        String stack = sw.toString();
+    private PluginFault materialize(PendingFault pending, String pluginId) {
+        String stack = stackTraceOf(pending.throwable());
 
-        AtomicInteger counter = faultCounts.computeIfAbsent(pending.pluginId, _ -> new AtomicInteger());
+        AtomicInteger counter = faultCounts.computeIfAbsent(pluginId, _ -> new AtomicInteger());
+        InsertLocation location;
         int count;
-        boolean isQuarantined;
-        if (pending.uiSourced()) {
-            // Editor-side fault (§6.6): report the current audio-slot state
-            // read-only — never increment the session count, never insert
-            // into the quarantined map. Only the editor is disabled; the
-            // audio processor keeps running.
+        if (pending.source() == PluginFault.Source.EDITOR) {
+            // Editor-side fault (§6.6): report the current audio count
+            // read-only and never increment it. Only the editor is disabled;
+            // the audio processor keeps running.
             count = counter.get();
-            isQuarantined = isQuarantined(pending.pluginId);
+            location = pending.slot() == null
+                    ? InsertLocation.unplaced(pending.editorName())
+                    : pending.slot().location().named(pending.editorName());
         } else {
             count = counter.incrementAndGet();
-            isQuarantined = count > QUARANTINE_THRESHOLD;
-            if (isQuarantined) {
-                quarantined.put(pending.pluginId, Boolean.TRUE);
-            }
+            location = pending.slot().location();
         }
 
         return new PluginFault(
-                pending.pluginId,
-                pending.throwable.getClass().getName(),
-                pending.throwable.getMessage(),
+                pluginId,
+                pending.throwable().getClass().getName(),
+                messageOf(pending.throwable()),
                 stack,
-                pending.clock,
+                pending.clock(),
                 count,
-                isQuarantined,
-                pending.slot()
+                pending.slot(),
+                location,
+                pending.source(),
+                PluginResolution.FailedToLoad.isFatal(pending.throwable())
         );
+    }
+
+    private static String stackTraceOf(Throwable thrown) {
+        StringWriter sw = new StringWriter();
+        try {
+            thrown.printStackTrace(new PrintWriter(sw));
+        } catch (Throwable _) {
+            // The plugin's throwable runs its own code here: a trace it cannot
+            // print is kept as far as it got, and the fault is still logged and shown.
+        }
+        return sw.toString();
+    }
+
+    private static String messageOf(Throwable thrown) {
+        try {
+            return thrown.getMessage();
+        } catch (Throwable _) {
+            return null;
+        }
     }
 
     private void appendToLog(PluginFault fault) {
@@ -325,9 +398,18 @@ public final class PluginInvocationSupervisor {
     }
 
     private static String toJson(PluginFault fault) {
+        InsertLocation location = fault.location();
         StringBuilder sb = new StringBuilder(256);
         sb.append('{');
         appendJsonField(sb, "pluginId", fault.pluginId());
+        sb.append(',');
+        appendJsonField(sb, "slot", location.slotName());
+        sb.append(',');
+        appendJsonField(sb, "channel", location.channelName());
+        sb.append(',');
+        sb.append("\"insert\":").append(location.hasPosition() ? String.valueOf(location.insertNumber()) : "null");
+        sb.append(',');
+        appendJsonField(sb, "source", fault.source().name());
         sb.append(',');
         appendJsonField(sb, "exceptionClass", fault.exceptionClass());
         sb.append(',');
@@ -336,8 +418,6 @@ public final class PluginInvocationSupervisor {
         appendJsonField(sb, "clock", fault.clock() == null ? null : fault.clock().toString());
         sb.append(',');
         sb.append("\"faultCountThisSession\":").append(fault.faultCountThisSession());
-        sb.append(',');
-        sb.append("\"quarantined\":").append(fault.quarantined());
         sb.append(',');
         appendJsonField(sb, "stackTrace", fault.stackTrace());
         sb.append('}');
@@ -377,12 +457,12 @@ public final class PluginInvocationSupervisor {
         return out.toString();
     }
 
-    // Pre-allocated, minimal-allocation record of the raw fault. Captured on
-    // the audio thread (uiSourced = false) or handed over from the editor's
-    // fault harness via reportUiFault (uiSourced = true); materialized
-    // off-thread into the public PluginFault. UI-sourced faults never count
-    // toward quarantine (§6.6).
-    private record PendingFault(String pluginId, Throwable throwable, Instant clock, boolean uiSourced, InsertSlot slot) {
+    // Minimal-allocation record of the raw fault, captured on the audio thread
+    // (AUDIO), on the thread that re-enabled the slot (RESTART) or handed over
+    // by the editor's fault harness (EDITOR, with the editor's name);
+    // materialized off-thread into the public PluginFault.
+    private record PendingFault(PluginFault.Source source, InsertSlot slot, Throwable throwable,
+                                Instant clock, String editorName) {
     }
 
     // ── Supervised wrapper ──────────────────────────────────────────────────
@@ -391,44 +471,28 @@ public final class PluginInvocationSupervisor {
 
         private final InsertSlot slot;
         private final AudioProcessor delegate;
-        private final String pluginId;
 
         SupervisedProcessor(InsertSlot slot, AudioProcessor delegate) {
             this.slot = slot;
             this.delegate = delegate;
-            this.pluginId = resolvePluginId(slot);
-        }
-
-        static String resolvePluginId(InsertSlot slot) {
-            if (slot.getPlugin() != null && slot.getPlugin().getDescriptor() != null) {
-                return slot.getPlugin().getDescriptor().id();
-            }
-            return slot.getName();
         }
 
         @Override
         public void process(float[][] inputBuffer, float[][] outputBuffer, int numFrames) {
-            // The two-arm catch is deliberate: Exception covers ordinary
-            // plugin bugs (NPE, AE, AIOOBE) and is the expected case; Error
-            // (OOM, StackOverflowError, LinkageError) indicates the JVM is
-            // in an undefined state — we still bypass to keep audio flowing,
-            // and the drain thread logs it at SEVERE (story 337, ruling E26)
-            // so the collapse isn't silenced alongside routine plugin bugs.
             if (slot.isBypassed()) {
                 for (int ch = 0; ch < Math.min(inputBuffer.length, outputBuffer.length); ch++) {
                     System.arraycopy(inputBuffer[ch], 0, outputBuffer[ch], 0, numFrames);
                 }
                 return;
             }
+            // One arm for every Throwable: a plugin can throw a checked
+            // exception it does not declare, or a bare Throwable. A JVM-level
+            // Error is logged at SEVERE by the drain thread (story 337, ruling E26).
             try {
                 delegate.process(inputBuffer, outputBuffer, numFrames);
-            } catch (Exception e) {
+            } catch (Throwable failure) {
                 zero(outputBuffer, numFrames);
-                handleFault(e);
-            } catch (Error err) {
-                // Logged at SEVERE by the drain thread (story 337, ruling E26).
-                zero(outputBuffer, numFrames);
-                handleFault(err);
+                handleFault(failure);
             }
         }
 
@@ -442,13 +506,9 @@ public final class PluginInvocationSupervisor {
             }
             try {
                 delegate.processDouble(inputBuffer, outputBuffer, numFrames);
-            } catch (Exception e) {
+            } catch (Throwable failure) {
                 zeroDouble(outputBuffer, numFrames);
-                handleFault(e);
-            } catch (Error err) {
-                // Logged at SEVERE by the drain thread (story 337, ruling E26).
-                zeroDouble(outputBuffer, numFrames);
-                handleFault(err);
+                handleFault(failure);
             }
         }
 
@@ -460,13 +520,9 @@ public final class PluginInvocationSupervisor {
             }
             try {
                 processor.processSidechain(input, sidechain, output, frames);
-            } catch (Exception e) {
+            } catch (Throwable failure) {
                 zero(output, frames);
-                handleFault(e);
-            } catch (Error error) {
-                // Logged at SEVERE by the drain thread (story 337, ruling E26).
-                zero(output, frames);
-                handleFault(error);
+                handleFault(failure);
             }
         }
 
@@ -479,11 +535,8 @@ public final class PluginInvocationSupervisor {
         public void reset() {
             try {
                 delegate.reset();
-            } catch (Exception e) {
-                handleFault(e);
-            } catch (Error err) {
-                // Logged at SEVERE by the drain thread (story 337, ruling E26).
-                handleFault(err);
+            } catch (Throwable failure) {
+                handleFault(failure);
             }
         }
 
@@ -502,18 +555,8 @@ public final class PluginInvocationSupervisor {
             return delegate.getLatencySamples();
         }
 
-        private void handleFault(Throwable t) {
-            // Only enqueue a fault event if the slot is not already bypassed.
-            // If the chain hasn't been rebuilt yet the same faulting plugin
-            // would otherwise spam the unbounded queue/log once per block.
-            if (slot.isBypassed()) {
-                return;
-            }
-            slot.setBypassed(true);
-            // LinkedBlockingQueue.offer allocates one Node wrapper; the
-            // Instant.now() and PendingFault allocations are unavoidable but
-            // tiny and only occur on the exception path, not the hot path.
-            faultQueue.offer(new PendingFault(pluginId, t, Instant.now(), false, slot));
+        private void handleFault(Throwable failure) {
+            reportAudioFault(slot, failure);
         }
 
         private static void zero(float[][] buffer, int numFrames) {

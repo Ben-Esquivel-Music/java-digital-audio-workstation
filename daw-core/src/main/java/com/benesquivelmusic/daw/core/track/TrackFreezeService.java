@@ -77,6 +77,10 @@ public final class TrackFreezeService {
      *                              written to the cache (corrupt or
      *                              unreadable entries are deleted and
      *                              fall through to a full render)
+     * @throws com.benesquivelmusic.daw.core.mixer.InsertRenderException
+     *                              if an insert's plugin fails during the
+     *                              render; the track is then not frozen and
+     *                              nothing is cached
      */
     public static void freeze(Track track, MixerChannel channel,
                               int sampleRate, double tempo, int channels,

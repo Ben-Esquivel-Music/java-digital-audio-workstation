@@ -1,26 +1,38 @@
 package com.benesquivelmusic.daw.app.ui;
 
 import com.benesquivelmusic.daw.app.ui.marshal.FxDispatcher;
+import com.benesquivelmusic.daw.app.ui.plugin.PluginText;
+import com.benesquivelmusic.daw.core.mixer.InsertLocation;
+import com.benesquivelmusic.daw.core.mixer.InsertSlot;
 import com.benesquivelmusic.daw.core.plugin.PluginFault;
 import com.benesquivelmusic.daw.core.plugin.PluginInvocationSupervisor;
+import com.benesquivelmusic.daw.core.plugin.PluginReenabled;
 
 import java.util.Objects;
 import java.util.concurrent.Flow;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /**
  * Connects a {@link PluginInvocationSupervisor} to the notification bar and
  * the {@link PluginFaultLogDialog}.
  *
- * <p>When a plugin faults, a toast is shown ("Plugin X was bypassed due to
- * an error — click for details"). Clicking the notification opens the fault
- * log dialog for the full stack trace.</p>
+ * <p>When a plugin faults, a toast names the insert — its name, channel and
+ * position — and says what happened to it; its "Open Fault Log" action opens
+ * the fault log for the full stack trace and the Re-enable button. When a
+ * faulted insert is re-enabled, an INFO notice says so. Each toast checks the
+ * insert on the FX thread as it is shown (story 340, rulings R3, R4a, R4b, R7
+ * and R15): an audio or restart fault shows nothing for an insert no longer
+ * among its own channel's inserts or one re-enabled since, and a re-enable
+ * notice shows only while the insert is back in its chain. An editor's fault
+ * is always shown.</p>
  */
 public final class PluginFaultUiController {
 
     private final NotificationBar notificationBar;
     private final PluginFaultLogDialog dialog;
-    private final ToastSubscriber toastSubscriber = new ToastSubscriber();
+    private final EventSubscriber<PluginFault> faultSubscriber = new EventSubscriber<>(this::showFault);
+    private final EventSubscriber<PluginReenabled> reenabledSubscriber = new EventSubscriber<>(this::showReenabled);
 
     /**
      * The FX-thread marshalling seam (story 289), injected on the production
@@ -76,7 +88,8 @@ public final class PluginFaultUiController {
         // static seam, preserving today's behaviour byte-for-byte.
         this.fxDispatcher = fxDispatcher;
         this.dialog = new PluginFaultLogDialog(supervisor, projectActionsAllowed);
-        supervisor.publisher().subscribe(toastSubscriber);
+        supervisor.publisher().subscribe(faultSubscriber);
+        supervisor.reenabled().subscribe(reenabledSubscriber);
     }
 
     /**
@@ -88,23 +101,79 @@ public final class PluginFaultUiController {
         FxDispatcher.runOnFx(fxDispatcher, work);
     }
 
-    /** Opens the fault log dialog (for menu-bar wiring). */
+    /** Opens the fault log dialog: a fault toast's action and an editor's fault banner open it. */
     public void openFaultLog() {
         dialog.showDialog();
     }
 
     /**
-     * Cancels the toast subscription and closes the fault log dialog (which
-     * cancels its own subscription). Called on application shutdown so the
-     * publisher does not retain references after the UI is gone.
+     * Cancels the toast subscriptions and closes the fault log dialog (which
+     * cancels its own subscriptions). Called on application shutdown so the
+     * publishers do not retain references after the UI is gone.
      */
     public void dispose() {
-        toastSubscriber.cancel();
+        faultSubscriber.cancel();
+        reenabledSubscriber.cancel();
         dialog.close();
     }
 
-    private final class ToastSubscriber implements Flow.Subscriber<PluginFault> {
+    /** FX thread: the toast for {@code fault}, if the insert it names still is what the toast says. */
+    private void showFault(PluginFault fault) {
+        InsertSlot slot = fault.slot();
+        InsertLocation location = fault.location();
+        switch (fault.source()) {
+            case AUDIO -> {
+                if (slot != null && slot.isInGraph() && slot.isFaulted()) {
+                    showError(audioFaultText(fault));
+                }
+            }
+            case RESTART -> {
+                if (slot != null && slot.isInGraph() && slot.isFaulted()) {
+                    showError(PluginText.text("pluginFault.toast.restartFailed", location.label()));
+                }
+            }
+            case EDITOR -> notificationBar.show(NotificationLevel.WARNING,
+                    location.hasPosition()
+                            ? PluginText.text("pluginFault.toast.editor", location.slotName(), location.position())
+                            : PluginText.text("pluginFault.toast.editor.unplaced", location.slotName()),
+                    PluginText.text("pluginFault.action.openLog"), this::openFaultLog);
+        }
+    }
+
+    private static String audioFaultText(PluginFault fault) {
+        String label = fault.location().label();
+        if (fault.fatal()) {
+            return PluginText.text("pluginFault.toast.bypassed.fatal", label);
+        }
+        if (fault.faultCountThisSession() >= 2) {
+            return PluginText.text("pluginFault.toast.bypassed.repeated", label,
+                    String.valueOf(fault.faultCountThisSession()));
+        }
+        return PluginText.text("pluginFault.toast.bypassed", label);
+    }
+
+    private void showError(String message) {
+        notificationBar.show(NotificationLevel.ERROR, message,
+                PluginText.text("pluginFault.action.openLog"), this::openFaultLog);
+    }
+
+    /** FX thread: the re-enable notice, while the insert is back in its chain. */
+    private void showReenabled(PluginReenabled event) {
+        InsertSlot slot = event.slot();
+        if (slot.isInGraph() && !slot.isBypassed()) {
+            notificationBar.show(NotificationLevel.INFO,
+                    PluginText.text("pluginFault.toast.reenabled", event.location().label()));
+        }
+    }
+
+    /** Hands each event to the FX thread, where {@code onFx} reads the insert's state as it is then. */
+    private final class EventSubscriber<T> implements Flow.Subscriber<T> {
+        private final Consumer<T> onFx;
         private volatile Flow.Subscription subscription;
+
+        EventSubscriber(Consumer<T> onFx) {
+            this.onFx = onFx;
+        }
 
         @Override
         public void onSubscribe(Flow.Subscription subscription) {
@@ -113,14 +182,8 @@ public final class PluginFaultUiController {
         }
 
         @Override
-        public void onNext(PluginFault item) {
-            postFx(() -> {
-                String msg = "Plugin " + item.pluginId()
-                        + (item.slot() == null ? " editor failed — " : " was bypassed due to an error — ")
-                        + "open Plugin Fault Log for details"
-                        + (item.quarantined() ? " (quarantined)" : "");
-                notificationBar.show(NotificationLevel.ERROR, msg);
-            });
+        public void onNext(T item) {
+            postFx(() -> onFx.accept(item));
         }
 
         @Override
