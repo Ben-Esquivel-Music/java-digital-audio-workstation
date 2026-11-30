@@ -1,8 +1,13 @@
 package com.benesquivelmusic.daw.app.ui;
 
 import com.benesquivelmusic.daw.core.audio.AudioClip;
+import com.benesquivelmusic.daw.core.automation.AutomationData;
+import com.benesquivelmusic.daw.core.automation.AutomationLane;
+import com.benesquivelmusic.daw.core.automation.AutomationPoint;
 import com.benesquivelmusic.daw.core.comping.TakeLane;
 import com.benesquivelmusic.daw.core.track.Track;
+
+import java.util.Collection;
 
 /** Beat ranges shared by the full-session overview and the navigation extent. */
 final class ArrangementOverview {
@@ -30,7 +35,26 @@ final class ArrangementOverview {
     }
 
     static double endBeat(Track track) {
-        return visit(track, null);
+        double end = visit(track, null);
+        AutomationData automation = track.getAutomationData();
+        end = Math.max(end, lastAutomationBeat(automation.getLanes().values()));
+        end = Math.max(end, lastAutomationBeat(automation.getPluginLanes().values()));
+        return Math.max(end, lastAutomationBeat(automation.getObjectLanes().values()));
+    }
+
+    private static double lastAutomationBeat(Collection<AutomationLane> lanes) {
+        double end = 0;
+        for (AutomationLane lane : lanes) {
+            // Points are sorted by time. Older sessions may contain non-finite timestamps.
+            for (AutomationPoint point : lane.getPoints().reversed()) {
+                double beat = point.getTimeInBeats();
+                if (Double.isFinite(beat)) {
+                    end = Math.max(end, beat);
+                    break;
+                }
+            }
+        }
+        return end;
     }
 
     private static double span(double start, double end, SpanConsumer painter) {

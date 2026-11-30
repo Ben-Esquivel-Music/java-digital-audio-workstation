@@ -330,6 +330,47 @@ class ArrangementNavigatorTest {
     // ── Viewport state persistence ─────────────────────────────────────────
 
     @Test
+    void parkedPlayheadAndHorizontalZoomPreserveTheRestoredTrackOriginAcrossLayout() {
+        ArrangementNavigator navigator = new ArrangementNavigator();
+        navigator.setViewportSize(400, 600);
+        navigator.setContentExtent(32, new double[10]);
+        ViewportState saved = new ViewportState(1, 80, 63, 720);
+        navigator.restoreState(saved, 64);
+        navigator.setViewportSize(800, 600);
+        navigator.updatePlayheadExtent(64, false);
+        assertThat(navigator.getMinimapModel().getTotalDurationBeats()).isGreaterThan(84);
+        assertThat(navigator.getScrollYPixels()).isEqualTo(200);
+        assertThat(navigator.captureState()).isEqualTo(saved);
+        navigator.zoomHorizontal(1);
+        assertThat(navigator.captureState().getScrollYPixels()).isEqualTo(720);
+        navigator.setViewportSize(400, 80);
+        assertThat(navigator.getScrollYPixels()).isEqualTo(720);
+    }
+
+    @Test
+    void trackEditsPreserveTheRestoredBeatAndEachContentShrinkClampsOnlyItsOwnAxis() {
+        ArrangementNavigator navigator = new ArrangementNavigator();
+        navigator.setViewportSize(1200, 600);
+        navigator.setContentExtent(200, new double[10]);
+        navigator.restoreState(new ViewportState(1, 80, 190, 720));
+        assertThat(navigator.getScrollXBeats()).isEqualTo(170);
+        navigator.setTrackCount(11);
+        navigator.setTrackHeight(100);
+        assertThat(navigator.captureState().getScrollXBeats()).isEqualTo(190);
+        assertThat(navigator.captureState().getScrollYPixels()).isEqualTo(720);
+        navigator.setTrackCount(7);
+        assertThat(navigator.captureState().getScrollXBeats()).isEqualTo(190);
+        assertThat(navigator.captureState().getScrollYPixels()).isEqualTo(100);
+        navigator.setViewportSize(400, 80);
+        assertThat(navigator.getScrollXBeats()).isEqualTo(190);
+        navigator.setTotalSessionBeats(100);
+        assertThat(navigator.captureState().getScrollXBeats()).isEqualTo(90);
+        navigator.setContentExtent(200, new double[10]);
+        assertThat(navigator.getScrollXBeats()).isEqualTo(90);
+        assertThat(navigator.getScrollYPixels()).isEqualTo(100);
+    }
+
+    @Test
     void captureStateShouldReturnCurrentState() {
         ArrangementNavigator navigator = new ArrangementNavigator();
         navigator.setViewportWidthPixels(800.0);

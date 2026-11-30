@@ -5,7 +5,8 @@ package com.benesquivelmusic.daw.app.ui;
  *
  * <p>The horizontal offset is measured in beats (matching the timeline model)
  * and the vertical offset is measured in pixels (for scrolling through the
- * track list). Both axes are clamped to {@code [0, max]} on every mutation.</p>
+ * track list). The visible offsets are clamped to the current viewport.
+ * Resizing preserves the selected content origin for the next layout.</p>
  */
 public final class ScrollPosition {
 
@@ -30,7 +31,7 @@ public final class ScrollPosition {
      * @return horizontal offset in beats, always &ge; 0
      */
     public double getHorizontalOffsetBeats() {
-        return horizontalOffsetBeats;
+        return Math.min(horizontalOffsetBeats, maxHorizontalBeats);
     }
 
     /**
@@ -49,6 +50,26 @@ public final class ScrollPosition {
      * @return vertical offset in pixels, always &ge; 0
      */
     public double getVerticalOffsetPixels() {
+        return Math.min(verticalOffsetPixels, maxVerticalPixels);
+    }
+
+    // Docking can lay out several viewport sizes before reaching the saved one.
+    // Keep the selected origin in content coordinates while projecting it into each viewport.
+    void setViewportBounds(double horizontalBeats, double verticalPixels) {
+        maxHorizontalBeats = Math.max(0, horizontalBeats);
+        maxVerticalPixels = Math.max(0, verticalPixels);
+    }
+
+    void restoreOrigin(double horizontalBeats, double verticalPixels) {
+        horizontalOffsetBeats = horizontalBeats;
+        verticalOffsetPixels = verticalPixels;
+    }
+
+    double selectedHorizontalBeats() {
+        return horizontalOffsetBeats;
+    }
+
+    double selectedVerticalPixels() {
         return verticalOffsetPixels;
     }
 
@@ -108,7 +129,7 @@ public final class ScrollPosition {
      * @param deltaBeats the number of beats to scroll (positive = right, negative = left)
      */
     public void scrollHorizontal(double deltaBeats) {
-        setHorizontalOffsetBeats(horizontalOffsetBeats + deltaBeats);
+        setHorizontalOffsetBeats(getHorizontalOffsetBeats() + deltaBeats);
     }
 
     /**
@@ -117,7 +138,7 @@ public final class ScrollPosition {
      * @param deltaPixels the number of pixels to scroll (positive = down, negative = up)
      */
     public void scrollVertical(double deltaPixels) {
-        setVerticalOffsetPixels(verticalOffsetPixels + deltaPixels);
+        setVerticalOffsetPixels(getVerticalOffsetPixels() + deltaPixels);
     }
 
     /**

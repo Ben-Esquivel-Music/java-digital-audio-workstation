@@ -24,7 +24,9 @@ public final class ArrangementNavigator {
     private double sessionEndBeats = DEFAULT_SESSION_BEATS;
     private double playheadExtent;
     private double[] rowExtras = {};
-    private double[] cumulativeExtras = {0};
+    private double[] headerHeightOverrides = {};
+    private double[] rowOffsets = {0};
+    private double indexedTrackHeight = TrackHeightZoom.DEFAULT_TRACK_HEIGHT;
     private boolean fittingWidth;
     private Runnable onUserNavigation;
 
@@ -84,7 +86,14 @@ public final class ArrangementNavigator {
         }
         viewportWidth = width;
         viewportHeight = height;
-        extentChanged();
+        applyFittedZoom();
+        if (playheadExtent > 0) {
+            // A saved pan into post-roll must also fit once JavaFX supplies the new width.
+            playheadExtent = Math.max(playheadExtent, scrollPosition.selectedHorizontalBeats() + getVisibleBeats());
+            minimapModel.setTotalDurationBeats(Math.max(sessionEndBeats, playheadExtent));
+        }
+        updateBounds();
+        notifyChanged();
     }
 
     public double getViewportHeight() {
@@ -96,41 +105,65 @@ public final class ArrangementNavigator {
             throw new IllegalArgumentException("Track count must be non-negative");
         }
         if (count != rowExtras.length) {
-            setContentExtent(sessionEndBeats, Arrays.copyOf(rowExtras, count));
+            setContentExtent(sessionEndBeats, Arrays.copyOf(rowExtras, count),
+                    Arrays.copyOf(headerHeightOverrides, count));
         }
     }
 
     public void setTotalSessionBeats(double beats) {
-        setContentExtent(beats, rowExtras);
+        setContentExtent(beats, rowExtras, headerHeightOverrides);
     }
 
     /** Replace the session duration and per-row additional heights together. */
     public void setContentExtent(double beats, double[] extraRowHeights) {
+        setContentExtent(beats, extraRowHeights, new double[extraRowHeights.length]);
+    }
+
+    void setContentExtent(double beats, double[] extraRowHeights, double[] headerOverrides) {
         if (!Double.isFinite(beats) || beats <= 0) {
             throw new IllegalArgumentException("Session duration must be positive and finite");
         }
-        boolean rowsChanged = !Arrays.equals(rowExtras, extraRowHeights);
+        if (extraRowHeights.length != headerOverrides.length) {
+            throw new IllegalArgumentException("Each row requires a header height and a sublane height");
+        }
+        boolean rowsChanged = !Arrays.equals(rowExtras, extraRowHeights)
+                || !Arrays.equals(headerHeightOverrides, headerOverrides);
         if (!rowsChanged && sessionEndBeats == beats) {
             return;
         }
         if (rowsChanged) {
-            double[] totals = new double[extraRowHeights.length + 1];
+            double previousHeight = getContentHeight();
             for (int i = 0; i < extraRowHeights.length; i++) {
                 double extra = extraRowHeights[i];
                 if (!Double.isFinite(extra) || extra < 0) {
                     throw new IllegalArgumentException("Extra row height must be non-negative and finite");
                 }
-                totals[i + 1] = totals[i] + extra;
+                double override = headerOverrides[i];
+                if (!Double.isFinite(override) || override < 0) {
+                    throw new IllegalArgumentException("Header height override must be non-negative and finite");
+                }
             }
             rowExtras = extraRowHeights.clone();
-            cumulativeExtras = totals;
+            headerHeightOverrides = headerOverrides.clone();
+            rowOffsets = new double[rowExtras.length + 1];
+            indexRowOffsets();
             minimapModel.setTrackCount(rowExtras.length);
+            clampAfterRowShrink(previousHeight);
         }
         sessionEndBeats = beats;
         extentChanged();
     }
 
-    /** During playback or recording, reserve space ahead of a playhead that has passed the last clip. */
+    /** Release transport headroom on return to the arrangement and respect an explicit fit while parked. */
+    void updatePlayheadExtent(double beat, boolean following) {
+        if (beat <= sessionEndBeats) {
+            clearPlayheadExtent();
+        } else if (following || !fittingWidth) {
+            ensurePlayheadExtent(beat);
+        }
+    }
+
+    /** Reserve space ahead of a transport position beyond the arrangement. */
     public void ensurePlayheadExtent(double beat) {
         double visible = getVisibleBeats();
         if (!Double.isFinite(beat) || beat < sessionEndBeats || visible <= 0
@@ -189,7 +222,12 @@ public final class ArrangementNavigator {
     }
 
     public double rowHeight(int index) {
-        return getTrackHeight() + rowExtras[index];
+        return mainLaneHeight(index) + rowExtras[index];
+    }
+
+    double mainLaneHeight(int index) {
+        double override = headerHeightOverrides[index];
+        return override == 0 ? getTrackHeight() : override;
     }
 
     /** Find the row containing this viewport Y, using half-open row intervals. */
@@ -212,21 +250,31 @@ public final class ArrangementNavigator {
     }
 
     private double contentY(int index) {
-        return index * getTrackHeight() + cumulativeExtras[index];
+        if (indexedTrackHeight != getTrackHeight()) {
+            indexRowOffsets();
+        }
+        return rowOffsets[index];
+    }
+
+    private void indexRowOffsets() {
+        indexedTrackHeight = getTrackHeight();
+        for (int i = 0; i < rowExtras.length; i++) {
+            rowOffsets[i + 1] = rowOffsets[i] + rowHeight(i);
+        }
     }
 
     public void setScrollXBeats(double beats) {
-        double before = getScrollXBeats();
+        double before = scrollPosition.selectedHorizontalBeats();
         scrollPosition.setHorizontalOffsetBeats(beats);
-        if (before != getScrollXBeats()) {
+        if (before != scrollPosition.selectedHorizontalBeats()) {
             notifyChanged();
         }
     }
 
     public void setScrollYPixels(double pixels) {
-        double before = getScrollYPixels();
+        double before = scrollPosition.selectedVerticalPixels();
         scrollPosition.setVerticalOffsetPixels(pixels);
-        if (before != getScrollYPixels()) {
+        if (before != scrollPosition.selectedVerticalPixels()) {
             notifyChanged();
         }
     }
@@ -272,8 +320,10 @@ public final class ArrangementNavigator {
 
     public void setTrackHeight(double height) {
         double before = getTrackHeight();
+        double previousHeight = getContentHeight();
         verticalZoom.setTrackHeight(height);
         if (getTrackHeight() != before) {
+            clampAfterRowShrink(previousHeight);
             updateBounds();
             notifyChanged();
         }
@@ -301,14 +351,17 @@ public final class ArrangementNavigator {
     }
 
     public ViewportState captureState() {
-        return new ViewportState(horizontalZoom.getLevel(), getTrackHeight(), getScrollXBeats(), getScrollYPixels());
+        return new ViewportState(horizontalZoom.getLevel(), getTrackHeight(),
+                scrollPosition.selectedHorizontalBeats(), scrollPosition.selectedVerticalPixels());
     }
 
     public void restoreState(ViewportState state) {
+        restoreState(state, 0);
+    }
+
+    void restoreState(ViewportState state, double transportBeat) {
         Objects.requireNonNull(state);
         fittingWidth = false;
-        playheadExtent = 0;
-        minimapModel.setTotalDurationBeats(sessionEndBeats);
         // The saved window may have been a different size or FXML may not have laid out this one yet.
         // Retain valid fit scales from any pixel-addressable viewport for this session.
         double duration = sessionEndBeats;
@@ -317,9 +370,18 @@ public final class ArrangementNavigator {
                 Math.max(ZoomLevel.MAX_ZOOM, Integer.MAX_VALUE / BASE_PIXELS_PER_BEAT / duration));
         horizontalZoom.restoreLevel(savedScale);
         verticalZoom.setTrackHeight(state.getTrackHeight());
+        playheadExtent = 0;
+        if (transportBeat > duration) {
+            // A saved origin may be ahead of the parked playhead in its transport headroom.
+            double lastOrigin = transportBeat + Integer.MAX_VALUE / currentPixelsPerBeat();
+            double savedOrigin = Math.min(state.getScrollXBeats(), lastOrigin);
+            playheadExtent = Math.max(transportBeat, savedOrigin) + getVisibleBeats();
+        }
+        double navigableEnd = Math.max(duration, playheadExtent);
+        minimapModel.setTotalDurationBeats(navigableEnd);
         updateBounds();
-        scrollPosition.setHorizontalOffsetBeats(state.getScrollXBeats());
-        scrollPosition.setVerticalOffsetPixels(state.getScrollYPixels());
+        scrollPosition.restoreOrigin(Math.min(state.getScrollXBeats(), navigableEnd),
+                Math.min(state.getScrollYPixels(), getContentHeight()));
         notifyChanged();
     }
 
@@ -333,18 +395,39 @@ public final class ArrangementNavigator {
     }
 
     private void extentChanged() {
-        minimapModel.setTotalDurationBeats(Math.max(sessionEndBeats, playheadExtent));
-        if (fittingWidth && viewportWidth > 0) {
-            horizontalZoom.setLevel(fitLevel());
+        double previousDuration = minimapModel.getTotalDurationBeats();
+        double duration = Math.max(sessionEndBeats, playheadExtent);
+        minimapModel.setTotalDurationBeats(duration);
+        applyFittedZoom();
+        if (duration < previousDuration) {
+            scrollPosition.setMaxHorizontalBeats(maxScrollX());
         }
         updateBounds();
         notifyChanged();
     }
 
+    private void applyFittedZoom() {
+        if (fittingWidth && viewportWidth > 0) {
+            horizontalZoom.setLevel(fitLevel());
+        }
+    }
+
     private void updateBounds() {
-        double duration = minimapModel.getTotalDurationBeats();
-        scrollPosition.setMaxHorizontalBeats(fittingWidth ? 0 : Math.max(0, duration - getVisibleBeats()));
-        scrollPosition.setMaxVerticalPixels(Math.max(0, getContentHeight() - viewportHeight));
+        scrollPosition.setViewportBounds(maxScrollX(), maxScrollY());
+    }
+
+    private void clampAfterRowShrink(double previousHeight) {
+        if (getContentHeight() < previousHeight) {
+            scrollPosition.setMaxVerticalPixels(maxScrollY());
+        }
+    }
+
+    private double maxScrollX() {
+        return fittingWidth ? 0 : Math.max(0, minimapModel.getTotalDurationBeats() - getVisibleBeats());
+    }
+
+    private double maxScrollY() {
+        return Math.max(0, getContentHeight() - viewportHeight);
     }
 
     private void notifyChanged() {

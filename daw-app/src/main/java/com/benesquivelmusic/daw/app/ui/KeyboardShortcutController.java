@@ -417,24 +417,51 @@ final class KeyboardShortcutController {
     private final EventHandler<KeyEvent> arrangementKeyHandler = this::handleArrangementKey;
 
     private void handleArrangementKey(KeyEvent event) {
-        for (Map.Entry<KeyCombination, DawAction> alias : ARRANGEMENT_KEYS.entrySet()) {
-            if (!alias.getKey().match(event)) continue;
-            if (!(event.getTarget() instanceof Node target) || editingText(target)
-                    || editingText(target.getScene().getFocusOwner())
-                    || keyBindingManager.getActionForBinding(alias.getKey()).isPresent()) {
-                return;
+        if (editingText(event)) return;
+        DawAction action = arrangementAlias(event, host::isArrangementActive);
+        if (action != null) {
+            actions.get(action).run();
+            event.consume();
+        }
+    }
+
+    /** The detached arrangement has its own focus and its own zoom target. */
+    void registerFloatingArrangement(Scene scene, Map<DawAction, Runnable> zoomCommands) {
+        scene.getRoot().addEventHandler(KeyEvent.KEY_PRESSED, event -> {
+            if (editingText(event)) return;
+            DawAction action = arrangementAlias(event, () -> true);
+            if (action == null) {
+                for (DawAction zoom : zoomCommands.keySet()) {
+                    if (keyBindingManager.getBinding(zoom).filter(binding -> binding.match(event)).isPresent()) {
+                        action = zoom;
+                        break;
+                    }
+                }
             }
-            DawAction action = alias.getValue();
-            if (!host.isArrangementActive()) {
-                if (event.getCode() != KeyCode.HOME) return;
-                action = DawAction.SKIP_TO_START;
-            }
-            if (!keyBindingManager.isCustomized(action)) {
-                actions.get(action).run();
+            if (action != null) {
+                if (projectActionsAllowed.getAsBoolean()) zoomCommands.get(action).run();
                 event.consume();
             }
-            return;
+        });
+    }
+
+    private DawAction arrangementAlias(KeyEvent event, BooleanSupplier arrangementActive) {
+        for (Map.Entry<KeyCombination, DawAction> alias : ARRANGEMENT_KEYS.entrySet()) {
+            if (!alias.getKey().match(event)) continue;
+            if (keyBindingManager.getActionForBinding(alias.getKey()).isPresent()) return null;
+            DawAction action = alias.getValue();
+            if (!arrangementActive.getAsBoolean()) {
+                if (event.getCode() != KeyCode.HOME) return null;
+                action = DawAction.SKIP_TO_START;
+            }
+            return keyBindingManager.isCustomized(action) ? null : action;
         }
+        return null;
+    }
+
+    private static boolean editingText(KeyEvent event) {
+        return !(event.getTarget() instanceof Node target) || editingText(target)
+                || editingText(target.getScene().getFocusOwner());
     }
 
     private static boolean editingText(Node node) {

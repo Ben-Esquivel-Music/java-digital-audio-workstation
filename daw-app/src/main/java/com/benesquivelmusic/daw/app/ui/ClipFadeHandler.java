@@ -54,8 +54,6 @@ final class ClipFadeHandler {
      *
      * @param pixelsPerBeat  current horizontal zoom in pixels per beat
      * @param scrollXBeats   horizontal scroll offset in beats
-     * @param scrollYPixels  vertical scroll offset in pixels
-     * @param trackHeight    uniform track-lane height in pixels
      * @param tracks         the live track list
      * @param undoManager    the live undo manager
      * @param snapEnabled    whether snap-to-grid is active
@@ -68,8 +66,6 @@ final class ClipFadeHandler {
      */
     record Deps(DoubleSupplier pixelsPerBeat,
                 DoubleSupplier scrollXBeats,
-                DoubleSupplier scrollYPixels,
-                DoubleSupplier trackHeight,
                 Supplier<List<Track>> tracks,
                 Supplier<UndoManager> undoManager,
                 BooleanSupplier snapEnabled,

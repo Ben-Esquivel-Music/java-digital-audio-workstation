@@ -1285,6 +1285,17 @@ public final class MainController {
         return container;
     }
 
+    javafx.scene.Scene createFloatingDockScene(String panelId, Node content) {
+        javafx.scene.Scene scene = new javafx.scene.Scene(createFloatingProjectRoot(content));
+        if (DefaultWorkspaces.PANEL_ARRANGEMENT.equals(panelId)) {
+            keyboardShortcutController.registerFloatingArrangement(scene, java.util.Map.of(
+                    DawAction.ZOOM_IN, () -> viewNavigationController.zoomArrangement(1),
+                    DawAction.ZOOM_OUT, () -> viewNavigationController.zoomArrangement(-1),
+                    DawAction.ZOOM_TO_FIT, viewNavigationController::fitArrangement));
+        }
+        return scene;
+    }
+
     /**
      * Story 293 — the menu-enablement poke that outlives the deleted
      * {@code updateUndoRedoState()}: the undo/redo <em>buttons</em> now bind
@@ -5823,7 +5834,7 @@ public final class MainController {
                     stage.initOwner(rootPane.getScene().getWindow());
                 }
                 detachFromParent(content);
-                javafx.scene.Scene scene = new javafx.scene.Scene(createFloatingProjectRoot(content));
+                javafx.scene.Scene scene = createFloatingDockScene(panelId, content);
                 // Apply the active theme + register for live re-theming so
                 // the floating panel inherits root-pane styling instead of
                 // showing the default JavaFX white background.
@@ -6924,8 +6935,9 @@ public final class MainController {
         ArrangementNavigator navigator = viewNavigationController.arrangementNavigator();
         // Seed the playhead before restoring the saved pan. An idle transport's
         // first pulse must not move a freshly reopened view back to beat zero.
-        arrangementCanvas.setPlayheadBeat(project.getTransport().getPositionInBeats());
-        navigator.restoreState(project.getViewportState());
+        double beat = project.getTransport().getPositionInBeats();
+        arrangementCanvas.setPlayheadBeat(beat);
+        navigator.restoreState(project.getViewportState(), beat);
         DawProject currentProject = project;
         Runnable remember = () -> currentProject.setViewportState(navigator.captureState());
         navigator.addChangeListener(remember);

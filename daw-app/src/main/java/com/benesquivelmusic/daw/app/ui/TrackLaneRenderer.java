@@ -26,7 +26,6 @@ final class TrackLaneRenderer {
      */
     static void draw(GraphicsContext gc, ArrangementNavigator navigator, int trackCount,
                      double canvasWidth, double canvasHeight) {
-        double trackHeight = navigator.getTrackHeight();
         double contentBottomY = navigator.getContentHeight() - navigator.getScrollYPixels();
         for (int i = 0; i < trackCount; i++) {
             double y = navigator.rowTop(i);
@@ -38,6 +37,7 @@ final class TrackLaneRenderer {
                 break;
             }
             gc.setFill(i % 2 == 0 ? LANE_COLOR_EVEN : LANE_COLOR_ODD);
+            double trackHeight = navigator.mainLaneHeight(i);
             gc.fillRect(0, y, canvasWidth, trackHeight);
 
             gc.setStroke(LANE_SEPARATOR_COLOR);

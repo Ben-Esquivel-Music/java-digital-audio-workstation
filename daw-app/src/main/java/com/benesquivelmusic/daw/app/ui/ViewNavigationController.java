@@ -975,8 +975,7 @@ final class ViewNavigationController {
      */
     void onZoomToFit() {
         if (isArrangementActive()) {
-            arrangementNavigator.userNavigation(arrangementNavigator::fitAll);
-            updateArrangementZoomStatus("Zoom to fit: ", DawIcon.FULLSCREEN);
+            fitArrangement();
             return;
         }
         ZoomLevel zoom = viewZoomLevels.get(activeView);
@@ -1043,6 +1042,11 @@ final class ViewNavigationController {
     void zoomArrangement(int steps) {
         arrangementNavigator.userNavigation(() -> arrangementNavigator.zoomHorizontal(steps));
         reportZoomStep(steps);
+    }
+
+    void fitArrangement() {
+        arrangementNavigator.userNavigation(arrangementNavigator::fitAll);
+        updateArrangementZoomStatus("Zoom to fit: ", DawIcon.FULLSCREEN);
     }
 
     private void reportZoomStep(int steps) {

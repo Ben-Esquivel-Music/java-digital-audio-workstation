@@ -250,16 +250,11 @@ public final class ArrangementCanvas extends Pane {
     /** Enables/disables auto horizontal scrolling to keep the playhead visible. */
     public void setAutoScroll(boolean autoScroll) {
         this.autoScroll = autoScroll;
-        if (!autoScroll) navigator.clearPlayheadExtent();
     }
 
-    /** During playback and recording the clock can run beyond the last committed clip. */
+    /** Keep a rolling or parked transport position reachable beyond the end of the arrangement. */
     void setTransportPlayhead(double beat, boolean rolling) {
-        if (rolling && autoScroll) {
-            navigator.ensurePlayheadExtent(beat);
-        } else {
-            navigator.clearPlayheadExtent();
-        }
+        navigator.updatePlayheadExtent(beat, autoScroll && (rolling || beat != playheadBeat));
         setPlayheadBeat(beat);
     }
 
@@ -544,13 +539,15 @@ public final class ArrangementCanvas extends Pane {
 
     private void updateContentExtent() {
         double[] extras = new double[tracks.size()];
+        double[] headerOverrides = new double[tracks.size()];
         double endBeat = 0;
         for (int i = 0; i < tracks.size(); i++) {
             Track track = tracks.get(i);
             extras[i] = takeLanesHeight(track) + automationLaneRenderHeight(track);
+            headerOverrides[i] = track.getFoldState().headerHeightOverride();
             endBeat = Math.max(endBeat, ArrangementOverview.endBeat(track));
         }
-        navigator.setContentExtent(endBeat > 0 ? endBeat : ArrangementNavigator.DEFAULT_SESSION_BEATS, extras);
+        navigator.setContentExtent(endBeat > 0 ? endBeat : ArrangementNavigator.DEFAULT_SESSION_BEATS, extras, headerOverrides);
     }
 
     // ── Getters (for testing) ──────────────────────────────────────────────
@@ -569,6 +566,10 @@ public final class ArrangementCanvas extends Pane {
 
     double getTrackHeight() {
         return navigator.getTrackHeight();
+    }
+
+    double mainLaneHeight(int trackIndex) {
+        return navigator.mainLaneHeight(trackIndex);
     }
 
     double getPlayheadBeat() {
@@ -608,7 +609,7 @@ public final class ArrangementCanvas extends Pane {
             return false;
         }
         double rowY = y - navigator.rowTop(trackIndex);
-        return rowY >= getTrackHeight() + takeLanesHeight(tracks.get(trackIndex));
+        return rowY >= mainLaneHeight(trackIndex) + takeLanesHeight(tracks.get(trackIndex));
     }
 
     /**
@@ -633,7 +634,7 @@ public final class ArrangementCanvas extends Pane {
             return -1;
         }
         double rowY = y - navigator.rowTop(trackIndex);
-        double offset = rowY - getTrackHeight();
+        double offset = rowY - mainLaneHeight(trackIndex);
         if (offset < 0) {
             return -1;
         }
@@ -652,7 +653,7 @@ public final class ArrangementCanvas extends Pane {
         if (!automationLaneVisibility.containsKey(tracks.get(trackIndex).getId())) {
             return -1;
         }
-        return computeLaneY(trackIndex) + getTrackHeight() + takeLanesHeight(tracks.get(trackIndex));
+        return computeLaneY(trackIndex) + mainLaneHeight(trackIndex) + takeLanesHeight(tracks.get(trackIndex));
     }
 
     /**
@@ -741,7 +742,8 @@ public final class ArrangementCanvas extends Pane {
             // under it, sized by the same height the hit-test resolves
             // against: a main lane scrolled above the viewport can leave
             // its take lanes on screen.
-            double takeLanesTop = laneY + getTrackHeight();
+            double mainHeight = mainLaneHeight(i);
+            double takeLanesTop = laneY + mainHeight;
             if (takeLanesTop + takeLanesHeight(track) < 0 || laneY > canvasHeight) {
                 continue;
             }
@@ -751,7 +753,7 @@ public final class ArrangementCanvas extends Pane {
             if (takeLanesTop >= 0) {
                 for (AudioClip clip : track.getClips()) {
                     ClipOverlayRenderer.drawAudioClip(gc, clip, trackColor,
-                            laneY, getTrackHeight(), getPixelsPerBeat(), getScrollXBeats(),
+                            laneY, mainHeight, getPixelsPerBeat(), getScrollXBeats(),
                             canvasWidth, canvasHeight, selectionModel,
                             samplesPerBeat, sessionRateHz, clipAudioStates.apply(clip));
                 }
@@ -759,7 +761,7 @@ public final class ArrangementCanvas extends Pane {
                 MidiClip midiClip = track.getMidiClip();
                 if (!midiClip.isEmpty() && track.getType() == TrackType.MIDI) {
                     ClipOverlayRenderer.drawMidiClip(gc, track, midiClip, trackColor,
-                            laneY, getTrackHeight(), getPixelsPerBeat(), getScrollXBeats(),
+                            laneY, mainHeight, getPixelsPerBeat(), getScrollXBeats(),
                             canvasWidth, canvasHeight, selectionModel);
                 }
             }
@@ -842,7 +844,7 @@ public final class ArrangementCanvas extends Pane {
                 continue;
             }
 
-            double autoLaneY = navigator.rowTop(i) + getTrackHeight() + takeLanesHeight(track);
+            double autoLaneY = automationLaneY(i);
             double autoLaneHeight = automationLaneRenderHeight(track);
             if (autoLaneHeight <= 0
                     || autoLaneY + autoLaneHeight < 0
@@ -878,7 +880,7 @@ public final class ArrangementCanvas extends Pane {
             return;
         }
         ClipOverlayRenderer.drawTrimPreview(gc, trimPreviewBeat, getScrollXBeats(),
-                getPixelsPerBeat(), navigator.rowTop(trimPreviewTrackIndex), getTrackHeight(),
+                getPixelsPerBeat(), navigator.rowTop(trimPreviewTrackIndex), mainLaneHeight(trimPreviewTrackIndex),
                 canvasWidth, canvasHeight);
     }
 
@@ -903,7 +905,7 @@ public final class ArrangementCanvas extends Pane {
             ClipOverlayRenderer.drawSlipGhost(gc,
                     slipAudioClip.getStartBeat(), slipAudioClip.getDurationBeats(),
                     slipBeatDelta, slipHitEdge,
-                    getScrollXBeats(), getPixelsPerBeat(), laneY, getTrackHeight(),
+                    getScrollXBeats(), getPixelsPerBeat(), laneY, mainLaneHeight(trackIndex),
                     canvasWidth, canvasHeight);
         } else {
             double startBeat = SelectionModel.midiClipStartBeat(slipMidiClip);
@@ -911,7 +913,7 @@ public final class ArrangementCanvas extends Pane {
             ClipOverlayRenderer.drawSlipGhost(gc,
                     startBeat, endBeat - startBeat,
                     slipBeatDelta, slipHitEdge,
-                    getScrollXBeats(), getPixelsPerBeat(), laneY, getTrackHeight(),
+                    getScrollXBeats(), getPixelsPerBeat(), laneY, mainLaneHeight(trackIndex),
                     canvasWidth, canvasHeight);
         }
     }

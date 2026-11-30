@@ -75,8 +75,6 @@ final class ArrangementCanvasFactory {
                         host::undoManager,
                         canvas::getPixelsPerBeat,
                         canvas::getScrollXBeats,
-                        canvas::getScrollYPixels,
-                        canvas::getTrackHeight,
                         host::isSnapEnabled,
                         host::gridResolution,
                         () -> host.project().getTransport().getTimeSignatureNumerator(),

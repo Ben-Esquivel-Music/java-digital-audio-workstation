@@ -7,6 +7,7 @@ import com.benesquivelmusic.daw.core.project.ViewportState;
 import javafx.event.EventType;
 import javafx.geometry.Point2D;
 import javafx.scene.Node;
+import javafx.scene.Scene;
 import javafx.scene.control.MenuItem;
 import javafx.scene.control.TextField;
 import javafx.scene.input.KeyCode;
@@ -17,6 +18,7 @@ import javafx.scene.input.MouseEvent;
 import javafx.scene.input.PickResult;
 import javafx.scene.input.ScrollEvent;
 import javafx.scene.input.ZoomEvent;
+import javafx.scene.layout.StackPane;
 import javafx.scene.shape.Rectangle;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -29,6 +31,8 @@ import java.util.List;
 import static com.benesquivelmusic.daw.app.ui.ArrangementStripFixture.onFx;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 @Tag("slow")
 @ExtendWith(JavaFxToolkitExtension.class)
@@ -222,6 +226,103 @@ class ArrangementNavigationAcceptanceTest {
                 assertThat(view.canvas.getTrackHeight()).isEqualTo(saved.getTrackHeight());
                 assertThat(reopened.isDirty()).as("restoring the viewport and ticking an idle transport").isFalse();
                 assertTimeSurfacesAgree(view);
+            }
+            return null;
+        });
+    }
+
+    @Test
+    void restoredPanSurvivesIntermediateDockSizesAndANewPanSupersedesIt() throws Exception {
+        onFx(() -> {
+            DawProject project = ArrangementNavigationFixture.largeSession();
+            try (ArrangementNavigationFixture view = new ArrangementNavigationFixture(project)) {
+                view.root.resize(1400, 760);
+                view.settle();
+                ViewportState saved = new ViewportState(1, 80,
+                        view.horizontal.getMax(), view.vertical.getMax());
+                view.root.resize(2000, 1000);
+                view.settle();
+                project.markClean();
+                view.navigation.arrangementNavigator().restoreState(saved);
+                assertThat(view.horizontal.getValue()).isLessThan(saved.getScrollXBeats());
+                assertThat(view.vertical.getValue()).isLessThan(saved.getScrollYPixels());
+                assertThat(new ProjectDeserializer().deserialize(new ProjectSerializer().serialize(project))
+                        .getViewportState()).isEqualTo(saved);
+
+                view.root.resize(1400, 760);
+                view.settle();
+                assertThat(view.horizontal.getValue()).isEqualTo(saved.getScrollXBeats());
+                assertThat(view.vertical.getValue()).isEqualTo(saved.getScrollYPixels());
+                assertTimeSurfacesAgree(view);
+                assertThat(project.isDirty()).isFalse();
+
+                view.root.resize(2000, 1000);
+                view.settle();
+                view.horizontal.setValue(100);
+                view.vertical.setValue(120);
+                view.root.resize(1400, 760);
+                view.settle();
+                assertThat(view.horizontal.getValue()).isEqualTo(100);
+                assertThat(view.vertical.getValue()).isEqualTo(120);
+                assertThat(project.getViewportState()).isEqualTo(new ViewportState(1, 80, 100, 120));
+                assertThat(project.isDirty()).isTrue();
+            }
+            return null;
+        });
+    }
+
+    @Test
+    void detachedArrangementOwnsItsZoomWhileThePrimaryWindowShowsTheMixer() throws Exception {
+        onFx(() -> {
+            try (ArrangementNavigationFixture view = new ArrangementNavigationFixture(
+                    ArrangementNavigationFixture.largeSession(), DawView.MIXER)) {
+                Node arrangement = view.root.getCenter();
+                TransportController transport = mock(TransportController.class);
+                view.install("transportController", transport);
+                key(view.root, KeyCode.HOME, false, false);
+                verify(transport).skipBack();
+                for (int detach = 0; detach < 2; detach++) {
+                    view.root.setCenter(new StackPane());
+                    Scene floating = view.main.createFloatingDockScene(DefaultWorkspaces.PANEL_ARRANGEMENT, arrangement);
+                    StackPane window = (StackPane) floating.getRoot();
+                    window.resize(1200, 600);
+                    window.applyCss();
+                    window.layout();
+                    double initial = view.canvas.getPixelsPerBeat();
+                    key(view.canvas, KeyCode.ADD, false, false);
+                    assertThat(view.canvas.getPixelsPerBeat()).isCloseTo(initial * 1.25, within(EPSILON));
+                    key(view.canvas, KeyCode.SUBTRACT, false, false);
+                    assertThat(view.canvas.getPixelsPerBeat()).isCloseTo(initial, within(EPSILON));
+                    key(view.canvas, KeyCode.HOME, false, false);
+                    window.layout();
+                    assertThat(beatAt(view.canvas, view.canvas.getWidth())).isCloseTo(END, within(EPSILON));
+
+                    double fitted = view.canvas.getPixelsPerBeat();
+                    TextField rename = new TextField();
+                    window.getChildren().add(rename);
+                    key(rename, KeyCode.ADD, false, false);
+                    assertThat(view.canvas.getPixelsPerBeat()).isEqualTo(fitted);
+                    window.getChildren().remove(rename);
+                    view.keys.setBinding(DawAction.ZOOM_IN, new KeyCodeCombination(KeyCode.F8));
+                    key(view.canvas, KeyCode.ADD, false, false);
+                    assertThat(view.canvas.getPixelsPerBeat()).isEqualTo(fitted);
+                    key(view.canvas, KeyCode.F8, false, false);
+                    assertThat(view.canvas.getPixelsPerBeat()).isCloseTo(fitted * 1.25, within(EPSILON));
+                    view.keys.resetToDefaults();
+                    window.getChildren().remove(arrangement);
+                    view.root.setCenter(arrangement);
+                    view.settle();
+                    double redocked = view.canvas.getPixelsPerBeat();
+                    key(view.canvas, KeyCode.ADD, false, false);
+                    assertThat(view.canvas.getPixelsPerBeat()).isEqualTo(redocked);
+                }
+                view.navigation.switchView(DawView.ARRANGEMENT);
+                view.root.setCenter(arrangement);
+                view.settle();
+                double initial = view.canvas.getPixelsPerBeat();
+                key(view.canvas, KeyCode.ADD, false, false);
+                assertThat(view.canvas.getPixelsPerBeat()).isCloseTo(initial * 1.25, within(EPSILON));
+                verify(transport).skipBack();
             }
             return null;
         });

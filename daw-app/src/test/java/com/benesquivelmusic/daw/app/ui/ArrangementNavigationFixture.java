@@ -42,6 +42,7 @@ final class ArrangementNavigationFixture implements AutoCloseable {
     final BorderPane root;
     final Scene scene;
     final ArrangementCanvas canvas;
+    final ViewNavigationController navigation;
     final TimelineRuler ruler;
     final ArrangementMinimap minimap;
     final ArrangementTrackRows rows;
@@ -102,7 +103,7 @@ final class ArrangementNavigationFixture implements AutoCloseable {
         install("animationController", mock(AnimationController.class));
         install("audioImportController", mock(AudioImportController.class));
         call("createViewNavigationController");
-        ViewNavigationController navigation = read("viewNavigationController", ViewNavigationController.class);
+        navigation = read("viewNavigationController", ViewNavigationController.class);
         navigation.setMixerView(mock(MixerView.class));
         navigation.initializeZoomControls();
         call("rebuildTrackControlWiring");
@@ -157,7 +158,7 @@ final class ArrangementNavigationFixture implements AutoCloseable {
         dispatcher.dispose();
     }
 
-    private void install(String name, Object value) throws ReflectiveOperationException {
+    void install(String name, Object value) throws ReflectiveOperationException {
         Field field = MainController.class.getDeclaredField(name);
         field.setAccessible(true);
         field.set(main, value);

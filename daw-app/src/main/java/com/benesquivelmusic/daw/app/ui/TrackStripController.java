@@ -25,6 +25,7 @@ import com.benesquivelmusic.daw.core.export.WavExporter;
 import com.benesquivelmusic.daw.core.mixer.MixerChannel;
 import com.benesquivelmusic.daw.core.project.DawProject;
 import com.benesquivelmusic.daw.core.track.Track;
+import com.benesquivelmusic.daw.core.track.TrackFoldState;
 import com.benesquivelmusic.daw.core.track.TrackType;
 import com.benesquivelmusic.daw.core.undo.CompoundUndoableAction;
 import com.benesquivelmusic.daw.core.undo.UndoManager;
@@ -107,6 +108,7 @@ final class TrackStripController {
     static final double TRACK_CONTROL_ICON_SIZE = 14;
     /** Icon size for track-type indicators. */
     static final double TRACK_TYPE_ICON_SIZE = 18;
+    private static final double EXPANDED_TRACK_HEIGHT = 120;
     /** Custom data format for track-ID drag-and-drop payloads. */
     private static final DataFormat TRACK_ID_FORMAT =
             new DataFormat("application/x-daw-track-id");
@@ -1508,21 +1510,11 @@ final class TrackStripController {
         // ── View controls (Navigation category) ─────────────────────────────
         MenuItem expandItem = new MenuItem("Expand Track");
         expandItem.setGraphic(IconNode.of(DawIcon.EXPAND, 14));
-        expandItem.setOnAction(_ -> {
-            trackItem.setPrefHeight(120);
-            trackItem.setMinHeight(120);
-            statusBarLabel.setText("Expanded: " + track.getName());
-            statusBarLabel.setGraphic(IconNode.of(DawIcon.EXPAND, 12));
-        });
+        expandItem.setOnAction(_ -> setTrackExpanded(track, true));
 
         MenuItem collapseItem = new MenuItem("Collapse Track");
         collapseItem.setGraphic(IconNode.of(DawIcon.COLLAPSE, 14));
-        collapseItem.setOnAction(_ -> {
-            trackItem.setPrefHeight(Region.USE_COMPUTED_SIZE);
-            trackItem.setMinHeight(Region.USE_COMPUTED_SIZE);
-            statusBarLabel.setText("Collapsed: " + track.getName());
-            statusBarLabel.setGraphic(IconNode.of(DawIcon.COLLAPSE, 12));
-        });
+        collapseItem.setOnAction(_ -> setTrackExpanded(track, false));
 
         MenuItem fullscreenItem = new MenuItem("Fullscreen Editor");
         fullscreenItem.setGraphic(IconNode.of(DawIcon.FULLSCREEN, 14));
@@ -1818,6 +1810,23 @@ final class TrackStripController {
         });
 
         return menu;
+    }
+
+    private void setTrackExpanded(Track track, boolean expanded) {
+        if (!projectActionsAllowed.getAsBoolean() || arrangementCanvas == null) {
+            return;
+        }
+        TrackFoldState state = track.getFoldState();
+        double expandedHeight = EXPANDED_TRACK_HEIGHT * Math.max(1,
+                arrangementCanvas.getTrackHeight() / TrackHeightZoom.DEFAULT_TRACK_HEIGHT);
+        double override = expanded ? Math.max(state.headerHeightOverride(), expandedHeight) : 0;
+        if (state.headerHeightOverride() != override) {
+            track.setFoldState(state.withHeaderHeightOverride(override));
+            arrangementCanvas.refresh();
+            markDirty.run();
+        }
+        statusBarLabel.setText((expanded ? "Expanded: " : "Collapsed: ") + track.getName());
+        statusBarLabel.setGraphic(IconNode.of(expanded ? DawIcon.EXPAND : DawIcon.COLLAPSE, 12));
     }
 
     /**

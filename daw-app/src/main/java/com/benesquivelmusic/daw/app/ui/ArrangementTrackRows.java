@@ -28,7 +28,7 @@ public final class ArrangementTrackRows extends VBox {
         int count = Math.min(getChildren().size(), navigator.getMinimapModel().getTrackCount());
         for (int i = 0; i < count; i++) {
             Node strip = getChildren().get(i);
-            strip.resizeRelocate(0, navigator.rowTop(i), getWidth(), navigator.getTrackHeight());
+            strip.resizeRelocate(0, navigator.rowTop(i), getWidth(), navigator.mainLaneHeight(i));
         }
     }
 }
