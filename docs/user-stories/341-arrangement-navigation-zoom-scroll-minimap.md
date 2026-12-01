@@ -91,7 +91,7 @@ By-hand check (owner-only: it starts the application):
 - *Edit gate (this round).*
   - `ArrangementNavigator` takes a `BooleanSupplier`. `ViewNavigationController` passes `host::projectActionsAllowed`, read at each gesture. `userNavigation` returns `false` and runs nothing when the gate refuses.
   - `zoomArrangementAt`, `zoomArrangement`, `fitArrangement` and the pinch write the status bar only when the gesture ran. A refused scrollbar change calls `syncScrollbars()`.
-  - `bindArrangementViewport`'s listener no longer tests the gate after the fact.
+  - The dirty-mark listener of `bindArrangementViewport` keeps its gate read at the top, as `ProjectActionGateScanTest` requires in the lambda that holds a dirty mark. It never refuses a navigation the navigator admitted: it runs only after `userNavigation` found the gate open, on the same FX call.
 - *Ruler (this round).* `TimelineRuler.barLabelStride` returns a `long`, the 65,536-bar cap is gone, and the doubling stops only before overflow.
 - *Time text (this round).* `TimelineRulerModel.formatTime` carries a 60th second into the minutes.
 
@@ -104,7 +104,7 @@ By-hand check (owner-only: it starts the application):
 - Added: pinch zoom, horizontal scrolling for a horizontal-only wheel, the detached window's zoom keys, the playhead headroom, the dirty mark on navigation, and the edit-gate refusal.
 
 **Rulings** (studio engineer).
-- 341-R1: while the edit gate says no, every user navigation is refused outright, and nothing greys. The gate is read live in `ArrangementNavigator.userNavigation`.
+- 341-R1: while the edit gate says no, every user navigation is refused outright, and nothing greys. The gate is read live in `ArrangementNavigator.userNavigation`, and the dirty-mark listener in `MainController.bindArrangementViewport` reads it again for the gate sentinel, a read that never refuses what the navigator admitted.
 - 341-R2: transport follow, restore, layout and content-extent changes stay ungated. They still reach the saved view and never mark the project dirty. The scroll setters themselves are not gated.
 - 341-R3: a read-only project allows navigation and is never marked dirty.
 - 341-R4: a refused scrollbar change re-syncs the bar from the navigator at once.
@@ -120,11 +120,16 @@ By-hand check (owner-only: it starts the application):
 
 ## Verification
 
-Windows, Maven 3.10.0, JDK 27, one process at a time, after the last change:
-- `mvn -B -o -pl daw-app -am test -DskipNativeBuild=true -Dsurefire.failIfNoSpecifiedTests=false -Dtest=ArrangementNavigatorTest,ArrangementNavigationAcceptanceTest,ArrangementViewportWiringTest,ArrangementTimeExtentTest,ArrangementEditsAreRefusedWhileProjectActionsAreNotAllowedTest,ProjectInstallationInputFenceTest,ExitWiringSourceTest,UiScaleCanvasTextTest,TimelineRulerTest,TimelineRulerModelTest,LiveMasteringViewTest,MixerPluginLifetimeTest,PerformanceStageActivationTest,PerformanceStageDeactivationTest`
+Windows, Maven 3.10.0, JDK 27, one process at a time:
+- Run of record of the gate-sentinel fix (the dirty-mark listener's gate read restored), after that change. The scan was first reproduced failing, before the fix, with the same offender CI reported (`MainController.java:6946 markDirty()`).
+  - `mvn -B -o -pl daw-app -am test -DskipNativeBuild=true -Dsurefire.failIfNoSpecifiedTests=false -Dtest=ProjectActionGateScanTest,ExitWiringSourceTest,ArrangementViewportWiringTest,ArrangementNavigationAcceptanceTest,ArrangementNavigatorTest,ArrangementEditsAreRefusedWhileProjectActionsAreNotAllowedTest,ViewNavigationControllerTest,UndoHistoryWiringSentinelTest,OpenProjectAudioWiringTest,RelinkAndRenderGuardWiringTest,SourcePinnedWiringTest,MainControllerShrinkTest,MainControllerInitializationOrderTest,TransportSingleClockScanTest,AccessibleActionsWhileACloseWaitsEditNothingTest`
+  - BUILD SUCCESS, 02:19 min.
+  - daw-app "Tests run: 104, Failures: 0, Errors: 0, Skipped: 0"; the other modules ran no tests. `ProjectActionGateScanTest`: 2 tests, 0 failures.
+  - No WSL run (no test branches on the operating system) and no Windows-only slow class (`MainController.java` is not on CONTRIBUTING.md's list). No test file changed.
+- Run of record of the earlier round (ruler, time text, edit gate), after that round's last change: `mvn -B -o -pl daw-app -am test -DskipNativeBuild=true -Dsurefire.failIfNoSpecifiedTests=false -Dtest=ArrangementNavigatorTest,ArrangementNavigationAcceptanceTest,ArrangementViewportWiringTest,ArrangementTimeExtentTest,ArrangementEditsAreRefusedWhileProjectActionsAreNotAllowedTest,ProjectInstallationInputFenceTest,ExitWiringSourceTest,UiScaleCanvasTextTest,TimelineRulerTest,TimelineRulerModelTest,LiveMasteringViewTest,MixerPluginLifetimeTest,PerformanceStageActivationTest,PerformanceStageDeactivationTest`
   - BUILD SUCCESS, 02:18 min.
   - 178 tests, 0 failures, 0 errors, 0 skipped: daw-core 30, daw-app 148.
-- Tests added in this round:
+- Tests added in the earlier round:
   - `ArrangementNavigatorTest.aClosedEditGateRefusesTheGestureUntilItOpens`
   - `ArrangementNavigationAcceptanceTest.aClosedEditGateRefusesUserNavigationButNotTransportFollow`
   - `UiScaleCanvasTextTest.aFittedFourMillionBeatSessionDrawsBarLabelsThatNeverRunIntoOneAnother`
@@ -139,7 +144,7 @@ Windows, Maven 3.10.0, JDK 27, one process at a time, after the last change:
 - The change to `TimelineRulerModel` falls under CONTRIBUTING.md's "When to run the slow classes locally" list (the transport), so the slow classes that test a Windows-only path were run on this machine, same command form with `-Dtest=ActiveProjectAliasTest,EveryOpenDoorRunsRecoveryFirstTest,AtomicFileWriterTest,OwnRetiringLockReopenTest,ProjectFileSymbolicLinkTest,ProjectRelativePersistenceContractTest,SaveAsCopiesTheProjectTest,JournalSessionRecoveryTest,TakeRecoveryAfterJvmKillContractTest,TakeRecoveryTest,AsioFormatChangeShimTest`: BUILD SUCCESS, 01:42 min.
   - Tests run, failures, errors, skipped: daw-sdk 21, 0, 0, 2; daw-core 176, 0, 0, 10; daw-app 39, 0, 0, 0.
   - Skipped by the classes themselves: `AsioFormatChangeShimTest` 2 (no `asioshim.dll` on this host); `AtomicFileWriterTest` 7, `JournalSessionRecoveryTest` 1 and `SaveAsCopiesTheProjectTest` 1 (they need POSIX permissions); `ProjectRelativePersistenceContractTest` 1 (disabled on Windows).
-- CI: the PR's "Build & Test" check passed at HEAD b57579b5, before this round (9m42s). This round is uncommitted and CI hasn't seen it.
+- CI: the PR's "Build & Test" check passed at b57579b5 (9m42s) and failed at 55749f00 with one failure, `ProjectActionGateScanTest.everyEditAWindowRaisesReadsTheProjectActionGate`, because the dirty-mark listener's gate read had been removed and the earlier targeted run did not name that sentinel (a source scan). This fix restores the read. The fix is uncommitted and CI hasn't seen it.
 
 Not verified:
 - Established only by reading the JavaFX 27 sources: `ScrollBar.executeAccessibleAction` turns INCREMENT, DECREMENT, BLOCK_INCREMENT, BLOCK_DECREMENT and SET_VALUE into `setValue` calls, which reach the gated value listener, and `ScrollBarSkin.positionThumb` places the thumb from the live `getValue()`. Not verified: that the operating system's accessibility layer maps its scroll actions onto these JavaFX actions; nothing was run with an assistive technology.

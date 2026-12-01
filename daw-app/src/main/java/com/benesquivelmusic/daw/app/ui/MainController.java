@@ -6943,6 +6943,12 @@ public final class MainController {
         Runnable remember = () -> currentProject.setViewportState(navigator.captureState());
         navigator.addChangeListener(remember);
         navigator.setOnUserNavigation(() -> {
+            // Redundant at run time: the navigator read the gate before the gesture ran.
+            // ProjectActionGateScanTest requires the read in the lambda that holds the dirty mark
+            // (INTERACTION_COMPLETENESS §2.8).
+            if (!projectActionsAllowed()) {
+                return;
+            }
             if (!projectManager.isReadOnly()) currentProject.markDirty();
         });
         vmDisposers.add(() -> {
