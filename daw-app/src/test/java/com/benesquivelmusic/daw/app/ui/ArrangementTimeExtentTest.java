@@ -89,11 +89,13 @@ class ArrangementTimeExtentTest {
         DawProject reopened = new ProjectDeserializer().deserialize(new ProjectSerializer().serialize(project));
         onFx(() -> {
             try (ArrangementNavigationFixture view = new ArrangementNavigationFixture(reopened)) {
+                // The last legal offset is derived from the laid-out width, so the displayed origin may sit a
+                // rounding step below the saved one; a thousandth of a pixel changes no drawn pixel.
+                double thousandthOfAPixelInBeats = 0.001 / view.canvas.getPixelsPerBeat();
                 assertThat(reopened.getTransport().getPositionInBeats()).isEqualTo(64);
-                double restoredLeft = view.horizontal.getValue();
-                assertThat(restoredLeft).isCloseTo(savedLeft, within(Math.ulp(savedLeft)));
+                assertThat(view.horizontal.getValue()).isCloseTo(savedLeft, within(thousandthOfAPixelInBeats));
                 view.tickPlayhead();
-                assertThat(view.horizontal.getValue()).isCloseTo(restoredLeft, within(Math.ulp(savedLeft)));
+                assertThat(view.horizontal.getValue()).isCloseTo(savedLeft, within(thousandthOfAPixelInBeats));
                 assertThat(view.ruler.getScrollOffsetBeats()).isEqualTo(view.horizontal.getValue());
                 assertThat(reopened.getViewportState().getScrollXBeats()).isEqualTo(savedLeft);
                 assertThat(reopened.isDirty()).isFalse();
