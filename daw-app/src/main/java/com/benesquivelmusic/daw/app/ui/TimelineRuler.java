@@ -108,8 +108,6 @@ public final class TimelineRuler extends Pane {
     private static final double PUNCH_HANDLE_WIDTH = 6.0;
     /** Story 328 — horizontal hit tolerance around a drawn punch handle (lower half of the ruler). */
     static final double PUNCH_HANDLE_HIT_ZONE = 8.0;
-    /** The widest bar-label stride (bars); far beyond any zoom the model offers. */
-    private static final int MAX_BAR_LABEL_STRIDE = 1 << 16;
 
     /**
      * The backing model — replaced wholesale by {@link #rebind(Transport)} on
@@ -540,7 +538,7 @@ public final class TimelineRuler extends Pane {
         double majorTick = TICK_MAJOR_HEIGHT * uiScale;
         double minorTick = TICK_MINOR_HEIGHT * uiScale;
         double gap = TEXT_GAP * uiScale;
-        int labelStride = barLabelStride(subdivision, beatsPerBar, Math.max(0, startBeat), endBeat, gap);
+        long labelStride = barLabelStride(subdivision, beatsPerBar, Math.max(0, startBeat), endBeat, gap);
         lastDrawnBarLabels.clear();
 
         for (double beat = startBeat; beat <= endBeat; beat += subdivision) {
@@ -586,9 +584,9 @@ public final class TimelineRuler extends Pane {
      * @param gap         the scaled gap before a label
      * @return the label stride in bars, a power of two
      */
-    private int barLabelStride(double subdivision, int beatsPerBar, double firstBeat, double lastBeat, double gap) {
+    private long barLabelStride(double subdivision, int beatsPerBar, double firstBeat, double lastBeat, double gap) {
         double barWidth = beatsPerBar * getPixelsPerBeat();
-        int stride = (int) Math.max(1, Math.round(subdivision / beatsPerBar));
+        long stride = Math.max(1, Math.round(subdivision / beatsPerBar));
         if (!(barWidth > 0) || beatsPerBar <= 0) {
             return stride;
         }
@@ -596,7 +594,7 @@ public final class TimelineRuler extends Pane {
         double lastBar = Math.floor(Math.max(firstBeat, lastBeat) / beatsPerBar) * beatsPerBar;
         int longest = Math.max(model.formatPosition(firstBar).length(), model.formatPosition(lastBar).length());
         double needed = longest * labelAdvance + gap;
-        while (stride * barWidth < needed && stride < MAX_BAR_LABEL_STRIDE) {
+        while (stride * barWidth < needed && stride <= Long.MAX_VALUE / 2) {
             stride *= 2;
         }
         return stride;

@@ -59,3 +59,96 @@ For a studio engineer: any session taller than ~8 tracks or longer than one scre
 - Unblocks: story 342 (peak-cache keys and waveform windows need live pixels-per-beat), story 343 (ghost/snap positions translate through the transform), story 347 (viewport changes become ledger causes), and existing story 032.
 - Research backing: the `research-daw` skill's DAW-architecture analysis (Ardour/Audacity/LMMS editor-viewport patterns informing §3.1, per the book's Appendix B).
 - Cross-refs: existing 021 (completed here), 315 (ruler transport rebind, Book 1), 342/343/346/347 (later stages), 344/345 (preceding stages), 331 (save mechanics), 032/027 (unblocked/adjacent).
+
+## Resolution
+
+**What the owner can now do.** Every track and bar of a session is reachable. Zoom zooms, and the status bar shows the zoom that is really on screen. Two scrollbars and a minimap move the view. Each project reopens at the zoom, track height and scroll it was saved with. While a close waits on disk work, the arrangement refuses every user navigation, an assistive technology's included.
+
+By-hand check (owner-only: it starts the application):
+1. `mvn clean package -DskipTests`, then `& ".\daw-app\target\daw-runtime\bin\daw.bat"`. Open a project with more tracks than the window shows and clips past the first screen, in the Arrangement view.
+2. Hold Ctrl and turn the wheel over the lanes or the ruler: the beat under the pointer stays under it, and the ruler, the lanes and the minimap's frame change together. The status bar reads "Zoom in: 125%" from 100%, and "Zoom out: …" the other way. Over the track strips, Ctrl+wheel zooms about the view's centre. A trackpad pinch zooms about the pinch and shows "Zoom: …".
+3. Turn the wheel: the tracks scroll up and down, and each strip stays beside its lane. Shift+wheel scrolls along the timeline, and the ruler and the lanes move together. Alt+wheel changes the track height, and the strips and lanes resize together.
+4. With no text field focused, press + (also Shift+= or keypad +) and − (also keypad −). They zoom about the view's centre, as Ctrl+=, Ctrl+− and Window > Zoom In / Zoom Out do. A track strip's right-click menu offers Zoom In and Zoom Out, with the same result.
+5. Press Home, or choose Window > Zoom to Fit. The width shows beat 0 to the last clip, MIDI note or automation point. The track height returns to the default and the view goes to the first track. The status bar reads "Zoom to fit: …" and the horizontal scrollbar goes away. In the Mixer view, Home moves the playhead to the start, and Ctrl+Home does that in every view.
+6. A scrollbar shows on the right or along the bottom only when the content overflows the view. Dragging a scrollbar moves the view, and zooming or scrolling by any other route moves the scrollbar.
+7. The minimap is the strip above the ruler. It shows each track's clips in the track's colour and frames the visible beats. Clicking outside the frame centres the view on that point. Dragging pans the view. A click inside the frame that doesn't move centres the view when you let go.
+8. Zoom in, scroll to about bar 90, save, close and reopen the project: it opens at the same zoom, track height and position. Scrolling or zooming alone marks the project modified, so a close offers to save it (a read-only project never does).
+9. Press Home on a very long session: the ruler's bar labels are a power of two bars apart, counted from bar 1, and never run into each other. Only a project whose content ends millions of beats out shows the fix. Below the old 65,536-bar stride the labels draw as before.
+10. While a close waits on disk work, the window already holds off the mouse and the keys. A screen reader's action on the "Scroll through beats" or "Scroll through tracks" scrollbar is refused too: the view doesn't move, the scrollbar returns to its place, the status bar keeps its text, and the saved view is unchanged. Checking this by hand needs an assistive technology during a slow close. Otherwise `ArrangementNavigationAcceptanceTest.aClosedEditGateRefusesUserNavigationButNotTransportFollow` covers it.
+
+**What was built.**
+- *The transform.* One `ArrangementNavigator` lives in `ViewNavigationController` and is shared by `ArrangementCanvas`, `TimelineRuler`, the strips, the minimap and every hit test. It owns:
+  - the horizontal zoom (`ZoomLevel`), the track height (`TrackHeightZoom`), the scroll (`ScrollPosition`) and the `MinimapModel`;
+  - the row layout: per-row offsets, take-lane and automation sub-lane heights, and header height overrides;
+  - the content extent, plus headroom while the playhead runs past the last clip.
+- *Content extent.* `ArrangementOverview` gives the extent and the minimap the same beat ranges: clips, take-lane clips, MIDI notes, and automation points for the extent.
+- *Strips.* `ArrangementTrackRows` (FXML) places each strip at the navigator's `rowTop` and clips it. The "TRACKS" header sits outside the rows.
+- *Gestures.* `ArrangementViewportControls` adds the wheel and pinch filters to the canvas, ruler and strips, and two-way binds the two `ScrollBar`s.
+- *Minimap.* `ArrangementMinimap` paints the overview and its frame.
+- *Zoom routes and keys.* `ViewNavigationController.zoomArrangementAt`/`zoomArrangement`/`fitArrangement` are the zoom routes, and the status text comes from the navigator. In `KeyboardShortcutController`, bare +, − and Home act in the Arrangement and Workshop views, and the detached arrangement window gets its own zoom keys. `MenuConstructionService` adds Window > Zoom In / Zoom Out / Zoom to Fit. `TrackStripController`'s context zoom calls `zoomArrangement`. `DawAction.SKIP_TO_START` defaults to Ctrl+Home, and `HelpDialog` shows the new keys.
+- *Persistence.* `ViewportState` moved to `daw.core.project`, and `DawProject` holds it. `ProjectSerializer` writes `<arrangement-viewport>` when the view differs from the default, and `ProjectDeserializer` reads it. `MainController.bindArrangementViewport` restores it, records each change, and marks the project dirty after a user navigation unless the project is read-only.
+- *Layout.* `main-view.fxml` gains the minimap, a ruler host and both scrollbars, and loses the eight fixed beat labels.
+- *Edit gate (this round).*
+  - `ArrangementNavigator` takes a `BooleanSupplier`. `ViewNavigationController` passes `host::projectActionsAllowed`, read at each gesture. `userNavigation` returns `false` and runs nothing when the gate refuses.
+  - `zoomArrangementAt`, `zoomArrangement`, `fitArrangement` and the pinch write the status bar only when the gesture ran. A refused scrollbar change calls `syncScrollbars()`.
+  - `bindArrangementViewport`'s listener no longer tests the gate after the fact.
+- *Ruler (this round).* `TimelineRuler.barLabelStride` returns a `long`, the 65,536-bar cap is gone, and the doubling stops only before overflow.
+- *Time text (this round).* `TimelineRulerModel.formatTime` carries a 60th second into the minutes.
+
+**What differs from the story text.**
+- Harness B (story 345) isn't built, so there is no ledger to shrink. `ArrangementViewportWiringTest` reads production bytecode instead. `ArrangementCanvas.setPixelsPerBeat` and `TimelineRuler.setPixelsPerBeat` still have no production caller, but they now write the shared navigator.
+- Story 344's focus guard isn't built. Bare +, − and Home have their own guard (`KeyboardShortcutController.editingText`, `arrangementAlias`): they do nothing in a text field or an editable spinner or combo box, when the key is bound to another action, or when the zoom action was rebound.
+- Home was Skip to Start; its default is now Ctrl+Home (`DawAction`). Bare Home still skips to the start outside the Arrangement and Workshop views.
+- Fit fits the width, not all the rows: it resets the track height and the vertical scroll (`ArrangementNavigator.fitAll`).
+- Into story 342's Non-Goals: Expand Track / Collapse Track set the track's header height override, at least 120 px and scaled up with the track zoom (`TrackStripController.setTrackExpanded`), and the canvas and strips both follow it.
+- Added: pinch zoom, horizontal scrolling for a horizontal-only wheel, the detached window's zoom keys, the playhead headroom, the dirty mark on navigation, and the edit-gate refusal.
+
+**Rulings** (studio engineer).
+- 341-R1: while the edit gate says no, every user navigation is refused outright, and nothing greys. The gate is read live in `ArrangementNavigator.userNavigation`.
+- 341-R2: transport follow, restore, layout and content-extent changes stay ungated. They still reach the saved view and never mark the project dirty. The scroll setters themselves are not gated.
+- 341-R3: a read-only project allows navigation and is never marked dirty.
+- 341-R4: a refused scrollbar change re-syncs the bar from the navigator at once.
+- 341-R5: a refused zoom or fit writes no status text.
+- 341-R6: bar labels are a power of two bars apart, counted from bar 1, doubled until neighbours don't touch, with only an overflow bound. The same rule applies in time display mode.
+- 341-R7: the stride is a `long`. The `int` cast was a crash or hang path at extreme zoom-out.
+- 341-R12: time display mode carries a 60th second into the minutes ("01:00:000", never "00:60:000") on bar labels and loop and punch tooltips.
+
+**Known limits.**
+- At any zoom, the tempo text and bar 1's label can overlap at the ruler's left edge (R9).
+- A session extent above about 1e15 beats makes the window stop responding: the ruler's tick loop no longer advances (R13).
+- The mixer and editor zoom levels aren't part of the saved view (R10).
+
+## Verification
+
+Windows, Maven 3.10.0, JDK 27, one process at a time, after the last change:
+- `mvn -B -o -pl daw-app -am test -DskipNativeBuild=true -Dsurefire.failIfNoSpecifiedTests=false -Dtest=ArrangementNavigatorTest,ArrangementNavigationAcceptanceTest,ArrangementViewportWiringTest,ArrangementTimeExtentTest,ArrangementEditsAreRefusedWhileProjectActionsAreNotAllowedTest,ProjectInstallationInputFenceTest,ExitWiringSourceTest,UiScaleCanvasTextTest,TimelineRulerTest,TimelineRulerModelTest,LiveMasteringViewTest,MixerPluginLifetimeTest,PerformanceStageActivationTest,PerformanceStageDeactivationTest`
+  - BUILD SUCCESS, 02:18 min.
+  - 178 tests, 0 failures, 0 errors, 0 skipped: daw-core 30, daw-app 148.
+- Tests added in this round:
+  - `ArrangementNavigatorTest.aClosedEditGateRefusesTheGestureUntilItOpens`
+  - `ArrangementNavigationAcceptanceTest.aClosedEditGateRefusesUserNavigationButNotTransportFollow`
+  - `UiScaleCanvasTextTest.aFittedFourMillionBeatSessionDrawsBarLabelsThatNeverRunIntoOneAnother`
+  - `UiScaleCanvasTextTest.aFitWhoseMarksLieMoreThanTwoToTheThirtyTwoBarsApartStillDrawsItsLabels`
+  - `TimelineRulerModelTest.shouldCarryARoundedLastMillisecondIntoTheMinutes`
+
+  No existing assertion was deleted or changed.
+- An earlier run of the same command had two failures:
+  - in the new acceptance test, from a fault in the test, fixed before the run of record;
+  - in `ProjectInstallationInputFenceTest.saveUndoDeleteAndAutosaveCannotCaptureOutgoingModelAfterTheTargetLeaseIsInstalled`, a class this round didn't touch, with a Mockito stubbing error at line 393. It passed in the run of record and alone afterwards (8 tests, 0 failures).
+- Test times: `ArrangementNavigationAcceptanceTest` took 39.58 s for 8 tests. Each test builds the real arrangement from `main-view.fxml` with the production controller wiring (`ArrangementNavigationFixture`). It and `UiScaleCanvasTextTest` (2.956 s) carry `@Tag("slow")`. This round created no test class.
+- The change to `TimelineRulerModel` falls under CONTRIBUTING.md's "When to run the slow classes locally" list (the transport), so the slow classes that test a Windows-only path were run on this machine, same command form with `-Dtest=ActiveProjectAliasTest,EveryOpenDoorRunsRecoveryFirstTest,AtomicFileWriterTest,OwnRetiringLockReopenTest,ProjectFileSymbolicLinkTest,ProjectRelativePersistenceContractTest,SaveAsCopiesTheProjectTest,JournalSessionRecoveryTest,TakeRecoveryAfterJvmKillContractTest,TakeRecoveryTest,AsioFormatChangeShimTest`: BUILD SUCCESS, 01:42 min.
+  - Tests run, failures, errors, skipped: daw-sdk 21, 0, 0, 2; daw-core 176, 0, 0, 10; daw-app 39, 0, 0, 0.
+  - Skipped by the classes themselves: `AsioFormatChangeShimTest` 2 (no `asioshim.dll` on this host); `AtomicFileWriterTest` 7, `JournalSessionRecoveryTest` 1 and `SaveAsCopiesTheProjectTest` 1 (they need POSIX permissions); `ProjectRelativePersistenceContractTest` 1 (disabled on Windows).
+- CI: the PR's "Build & Test" check passed at HEAD b57579b5, before this round (9m42s). This round is uncommitted and CI hasn't seen it.
+
+Not verified:
+- Established only by reading the JavaFX 27 sources: `ScrollBar.executeAccessibleAction` turns INCREMENT, DECREMENT, BLOCK_INCREMENT, BLOCK_DECREMENT and SET_VALUE into `setValue` calls, which reach the gated value listener, and `ScrollBarSkin.positionThumb` places the thumb from the live `getValue()`. Not verified: that the operating system's accessibility layer maps its scroll actions onto these JavaFX actions; nothing was run with an assistive technology.
+- The installation-pending half of `projectActionsAllowed()`; the new test closes the gate through the exit coordinator only.
+- Time display mode at the extreme fits; both ruler tests draw bars/beats/ticks.
+- No WSL run (no test branches on the operating system), no local full suite (this round changes no pom, no surefire setup and no shared test helper, so the full suite runs on CI after the push), no owner-only test.
+
+Left for the owner:
+- The commit and the push.
+- The CI run on the PR.
+- The by-hand check above.
+- Replying to and resolving the two review comments on PR #998.

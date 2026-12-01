@@ -170,6 +170,13 @@ class TimelineRulerModelTest {
         assertThat(model.formatPosition(1.0)).isEqualTo("00:00:500");
     }
 
+    @Test
+    void shouldCarryARoundedLastMillisecondIntoTheMinutes() {
+        model.setDisplayMode(TimeDisplayMode.TIME);
+        // 120 BPM → 119.9992 beats = 59.9996 s
+        assertThat(model.formatPosition(119.9992)).isEqualTo("01:00:000");
+    }
+
     // ── subdivisionForZoom ──────────────────────────────────────────────────
 
     @Test

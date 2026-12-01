@@ -33,6 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @Tag("slow")
 @ExtendWith(JavaFxToolkitExtension.class)
@@ -191,6 +192,63 @@ class ArrangementNavigationAcceptanceTest {
                 project.getTransport().stop();
                 view.tickPlayhead();
                 assertThat(view.horizontal.getMax()).isCloseTo(END - view.canvas.getWidth() / 40, within(EPSILON));
+            }
+            return null;
+        });
+    }
+
+    /**
+     * While a close holds the window input-inert, the window's edit gate refuses every user navigation of
+     * the arrangement, including an assistive technology's INCREMENT on the scrollbar, which bypasses the
+     * input fence: the view, the saved viewport and the status bar stay as they were and nothing is marked
+     * dirty. Transport follow still moves the view.
+     */
+    @Test
+    void aClosedEditGateRefusesUserNavigationButNotTransportFollow() throws Exception {
+        onFx(() -> {
+            DawProject project = ArrangementNavigationFixture.largeSession();
+            try (ArrangementNavigationFixture view = new ArrangementNavigationFixture(project)) {
+                ArrangementNavigator navigator = view.navigation.arrangementNavigator();
+                ExitCoordinator closing = mock(ExitCoordinator.class);
+                when(closing.isWindowInert()).thenReturn(true);
+                view.install("exitCoordinator", closing);
+                project.markClean();
+                view.status.setText("Closing");
+                String status = view.status.getText();
+                double scale = view.canvas.getPixelsPerBeat();
+                double offset = view.canvas.getScrollXBeats();
+                ViewportState saved = project.getViewportState();
+
+                view.horizontal.increment();
+                assertThat(view.canvas.getScrollXBeats()).isEqualTo(offset);
+                assertThat(view.horizontal.getValue()).isEqualTo(navigator.getScrollXBeats());
+                for (Runnable zoom : List.<Runnable>of(
+                        () -> menuItem(view.context.getItems(), "Zoom In").fire(),
+                        view.navigation::onZoomIn,
+                        view.navigation::fitArrangement)) {
+                    zoom.run();
+                    assertThat(view.canvas.getPixelsPerBeat()).isEqualTo(scale);
+                    assertThat(view.status.getText()).isEqualTo(status);
+                }
+                assertThat(project.getViewportState()).isEqualTo(saved);
+                assertThat(project.isDirty()).isFalse();
+
+                view.install("exitCoordinator", null);
+                view.horizontal.increment();
+                assertThat(view.canvas.getScrollXBeats()).isGreaterThan(offset);
+                assertThat(project.getViewportState().getScrollXBeats()).isEqualTo(view.canvas.getScrollXBeats());
+                assertThat(project.isDirty()).isTrue();
+
+                view.install("exitCoordinator", closing);
+                project.markClean();
+                project.getTransport().play();
+                project.getTransport().setPositionInBeats(900);
+                view.tickPlayhead();
+                assertThat(beatAt(view.canvas, view.canvas.getWidth())).isGreaterThan(900);
+                assertThat(view.horizontal.getValue()).isEqualTo(view.canvas.getScrollXBeats());
+                assertThat(project.getViewportState().getScrollXBeats()).isEqualTo(view.canvas.getScrollXBeats());
+                assertThat(project.isDirty()).as("following the transport").isFalse();
+                project.getTransport().stop();
             }
             return null;
         });

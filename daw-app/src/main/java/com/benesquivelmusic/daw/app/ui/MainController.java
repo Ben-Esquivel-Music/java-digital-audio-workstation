@@ -3615,7 +3615,8 @@ public final class MainController {
                     @Override public TrackControlWiring trackControlWiring() {
                         return MainController.this.trackControlWiring();
                     }
-                    // The window's edit gate the MixerView reads where its intents are handled.
+                    // The window's edit gate the MixerView reads where its intents are handled,
+                    // and the arrangement navigator before each user navigation.
                     @Override public boolean projectActionsAllowed() { return MainController.this.projectActionsAllowed(); }
                     @Override public NotificationManager notifications() { return windowNotifications; }
                     @Override public com.benesquivelmusic.daw.core.mastering.MasteringChain masteringChain() {
@@ -6942,9 +6943,6 @@ public final class MainController {
         Runnable remember = () -> currentProject.setViewportState(navigator.captureState());
         navigator.addChangeListener(remember);
         navigator.setOnUserNavigation(() -> {
-            if (!projectActionsAllowed()) {
-                return;
-            }
             if (!projectManager.isReadOnly()) currentProject.markDirty();
         });
         vmDisposers.add(() -> {

@@ -85,8 +85,9 @@ final class ViewNavigationController {
          * @return whether the project may be edited now — the window's edit
          *         gate, {@code MainController.projectActionsAllowed()} —
          *         read on the FX thread by the {@link MixerView} built here
-         *         wherever one of its intents is handled, and by the
-         *         Workshop's plug-in panels
+         *         wherever one of its intents is handled, by the
+         *         Workshop's plug-in panels, and by the arrangement
+         *         navigator before each user navigation
          *         (PR #989 review 5711460812); resolved live via
          *         {@code host::projectActionsAllowed}, never captured
          */
@@ -201,7 +202,7 @@ final class ViewNavigationController {
     private GridResolution gridResolution;
 
     /** Per-view zoom levels — preserved when switching between views. */
-    private final ArrangementNavigator arrangementNavigator = new ArrangementNavigator();
+    private final ArrangementNavigator arrangementNavigator;
     private String arrangementZoomCaption;
     private String displayedArrangementZoom;
     private final Map<DawView, ZoomLevel> viewZoomLevels = new EnumMap<>(DawView.class);
@@ -267,6 +268,7 @@ final class ViewNavigationController {
         this.toolbarStateStore = Objects.requireNonNull(toolbarStateStore, "toolbarStateStore must not be null");
         this.snapButton = Objects.requireNonNull(snapButton, "snapButton must not be null");
         this.host = Objects.requireNonNull(host, "host must not be null");
+        this.arrangementNavigator = new ArrangementNavigator(host::projectActionsAllowed);
         // May be null in a pure-unit context; MixerView falls back to the
         // static seam, preserving today's behaviour byte-for-byte.
         this.fxDispatcher = fxDispatcher;
@@ -1031,8 +1033,9 @@ final class ViewNavigationController {
     }
 
     void zoomArrangementAt(int steps, double anchorX) {
-        arrangementNavigator.userNavigation(() -> arrangementNavigator.zoomHorizontalAt(steps, anchorX));
-        reportZoomStep(steps);
+        if (arrangementNavigator.userNavigation(() -> arrangementNavigator.zoomHorizontalAt(steps, anchorX))) {
+            reportZoomStep(steps);
+        }
     }
 
     boolean isArrangementActive() {
@@ -1040,13 +1043,15 @@ final class ViewNavigationController {
     }
 
     void zoomArrangement(int steps) {
-        arrangementNavigator.userNavigation(() -> arrangementNavigator.zoomHorizontal(steps));
-        reportZoomStep(steps);
+        if (arrangementNavigator.userNavigation(() -> arrangementNavigator.zoomHorizontal(steps))) {
+            reportZoomStep(steps);
+        }
     }
 
     void fitArrangement() {
-        arrangementNavigator.userNavigation(arrangementNavigator::fitAll);
-        updateArrangementZoomStatus("Zoom to fit: ", DawIcon.FULLSCREEN);
+        if (arrangementNavigator.userNavigation(arrangementNavigator::fitAll)) {
+            updateArrangementZoomStatus("Zoom to fit: ", DawIcon.FULLSCREEN);
+        }
     }
 
     private void reportZoomStep(int steps) {

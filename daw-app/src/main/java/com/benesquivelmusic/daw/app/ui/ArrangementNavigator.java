@@ -5,6 +5,7 @@ import com.benesquivelmusic.daw.core.project.ViewportState;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BooleanSupplier;
 
 /** The arrangement's coordinate system, shared by drawing, hit-testing and navigation. */
 public final class ArrangementNavigator {
@@ -18,6 +19,7 @@ public final class ArrangementNavigator {
     private final MinimapModel minimapModel = new MinimapModel(DEFAULT_SESSION_BEATS, 0,
             this::getScrollXBeats, this::getVisibleBeats);
     private final CopyOnWriteArrayList<Runnable> listeners = new CopyOnWriteArrayList<>();
+    private final BooleanSupplier userNavigationAllowed;
 
     private double viewportWidth;
     private double viewportHeight;
@@ -31,6 +33,12 @@ public final class ArrangementNavigator {
     private Runnable onUserNavigation;
 
     public ArrangementNavigator() {
+        this(() -> true);
+    }
+
+    /** @param userNavigationAllowed the window's edit gate, read before each user gesture */
+    public ArrangementNavigator(BooleanSupplier userNavigationAllowed) {
+        this.userNavigationAllowed = Objects.requireNonNull(userNavigationAllowed);
         updateBounds();
     }
 
@@ -63,12 +71,22 @@ public final class ArrangementNavigator {
         onUserNavigation = listener;
     }
 
-    public void userNavigation(Runnable gesture) {
+    /**
+     * Run a user's gesture unless the edit gate refuses it, so a refused gesture neither moves the view
+     * nor reaches the saved viewport. Resize, restore and transport follow do not pass through here.
+     *
+     * @return whether the gesture ran
+     */
+    public boolean userNavigation(Runnable gesture) {
+        if (!userNavigationAllowed.getAsBoolean()) {
+            return false;
+        }
         ViewportState before = captureState();
         gesture.run();
         if (onUserNavigation != null && !before.equals(captureState())) {
             onUserNavigation.run();
         }
+        return true;
     }
 
     public void setViewportWidthPixels(double width) {

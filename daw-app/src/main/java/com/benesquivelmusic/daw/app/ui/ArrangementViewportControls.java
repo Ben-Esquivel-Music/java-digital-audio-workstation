@@ -42,14 +42,15 @@ final class ArrangementViewportControls {
 
         horizontal.setOrientation(Orientation.HORIZONTAL);
         vertical.setOrientation(Orientation.VERTICAL);
+        // A refused change moves no view, so no change listener resets the thumb: put it back here.
         horizontal.valueProperty().addListener((_, _, value) -> {
-            if (!updatingBars) {
-                navigator.userNavigation(() -> canvas.setScrollXBeats(value.doubleValue()));
+            if (!updatingBars && !navigator.userNavigation(() -> canvas.setScrollXBeats(value.doubleValue()))) {
+                syncScrollbars();
             }
         });
         vertical.valueProperty().addListener((_, _, value) -> {
-            if (!updatingBars) {
-                navigator.userNavigation(() -> canvas.setScrollYPixels(value.doubleValue()));
+            if (!updatingBars && !navigator.userNavigation(() -> canvas.setScrollYPixels(value.doubleValue()))) {
+                syncScrollbars();
             }
         });
         navigator.addChangeListener(this::syncScrollbars);
@@ -76,8 +77,11 @@ final class ArrangementViewportControls {
             event.consume();
         });
         surface.addEventFilter(ZoomEvent.ZOOM, event -> {
-            navigator.userNavigation(() -> navigator.zoomHorizontalBy(event.getZoomFactor(), anchorX(event, surface)));
-            zoomStatusChanged.run();
+            boolean zoomed = navigator.userNavigation(
+                    () -> navigator.zoomHorizontalBy(event.getZoomFactor(), anchorX(event, surface)));
+            if (zoomed) {
+                zoomStatusChanged.run();
+            }
             event.consume();
         });
     }

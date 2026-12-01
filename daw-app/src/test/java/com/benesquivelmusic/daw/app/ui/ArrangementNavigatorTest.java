@@ -4,6 +4,7 @@ import com.benesquivelmusic.daw.core.project.ViewportState;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.*;
@@ -300,6 +301,33 @@ class ArrangementNavigatorTest {
 
         navigator.setOnUserNavigation(null);
         navigator.userNavigation(navigator::fitAll);
+        assertThat(changed.get()).isEqualTo(1);
+    }
+
+    @Test
+    void aClosedEditGateRefusesTheGestureUntilItOpens() {
+        AtomicBoolean allowed = new AtomicBoolean(false);
+        ArrangementNavigator navigator = new ArrangementNavigator(allowed::get);
+        AtomicInteger changed = new AtomicInteger();
+        AtomicInteger ran = new AtomicInteger();
+        navigator.setOnUserNavigation(changed::incrementAndGet);
+        navigator.setViewportSize(800, 400);
+        navigator.setContentExtent(400, new double[16]);
+        ViewportState before = navigator.captureState();
+        Runnable gesture = () -> {
+            ran.incrementAndGet();
+            navigator.setScrollXBeats(100);
+        };
+
+        assertThat(navigator.userNavigation(gesture)).isFalse();
+        assertThat(ran.get()).isZero();
+        assertThat(navigator.captureState()).isEqualTo(before);
+        assertThat(changed.get()).isZero();
+
+        allowed.set(true);
+        assertThat(navigator.userNavigation(gesture)).isTrue();
+        assertThat(ran.get()).isEqualTo(1);
+        assertThat(navigator.getScrollXBeats()).isEqualTo(100);
         assertThat(changed.get()).isEqualTo(1);
     }
 

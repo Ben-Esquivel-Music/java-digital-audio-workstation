@@ -179,13 +179,17 @@ public final class TimelineRulerModel {
 
     private String formatTime(double positionInBeats) {
         double totalSeconds = beatsToSeconds(positionInBeats);
-        int minutes = (int) (totalSeconds / 60);
+        long minutes = (long) (totalSeconds / 60);
         double remainder = totalSeconds - minutes * 60.0;
         int secs = (int) remainder;
         int ms = (int) Math.round((remainder - secs) * 1000);
         if (ms >= 1000) {
             ms -= 1000;
             secs += 1;
+        }
+        if (secs >= 60) {
+            secs -= 60;
+            minutes += 1;
         }
         return String.format("%02d:%02d:%03d", minutes, secs, ms);
     }
