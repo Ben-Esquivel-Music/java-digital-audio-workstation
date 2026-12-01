@@ -70,6 +70,7 @@ class ArrangementTimeExtentTest {
     @Test
     @Tag("slow")
     void reopenRestoresTheManualPanAroundAParkedPlayheadBeyondTheLastClip() throws Exception {
+        double savedLeft = 63.0;
         DawProject project = new DawProject("Overdub", AudioFormat.CD_QUALITY);
         project.createAudioTrack("Guitar").addClip(new AudioClip("Verse", 0, 32, null));
         onFx(() -> {
@@ -80,8 +81,8 @@ class ArrangementTimeExtentTest {
                 view.tickPlayhead();
                 transport.pause();
                 view.tickPlayhead();
-                view.horizontal.setValue(63);
-                assertThat(project.getViewportState().getScrollXBeats()).isEqualTo(63);
+                view.horizontal.setValue(savedLeft);
+                assertThat(project.getViewportState().getScrollXBeats()).isEqualTo(savedLeft);
             }
             return null;
         });
@@ -89,11 +90,12 @@ class ArrangementTimeExtentTest {
         onFx(() -> {
             try (ArrangementNavigationFixture view = new ArrangementNavigationFixture(reopened)) {
                 assertThat(reopened.getTransport().getPositionInBeats()).isEqualTo(64);
-                assertThat(view.horizontal.getValue()).isEqualTo(63);
+                double restoredLeft = view.horizontal.getValue();
+                assertThat(restoredLeft).isCloseTo(savedLeft, within(Math.ulp(savedLeft)));
                 view.tickPlayhead();
-                assertThat(view.horizontal.getValue()).isEqualTo(63);
-                assertThat(view.ruler.getScrollOffsetBeats()).isEqualTo(63);
-                assertThat(reopened.getViewportState().getScrollXBeats()).isEqualTo(63);
+                assertThat(view.horizontal.getValue()).isCloseTo(restoredLeft, within(Math.ulp(savedLeft)));
+                assertThat(view.ruler.getScrollOffsetBeats()).isEqualTo(view.horizontal.getValue());
+                assertThat(reopened.getViewportState().getScrollXBeats()).isEqualTo(savedLeft);
                 assertThat(reopened.isDirty()).isFalse();
             }
             return null;

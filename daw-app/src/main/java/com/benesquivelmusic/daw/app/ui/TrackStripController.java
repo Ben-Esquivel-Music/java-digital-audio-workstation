@@ -1813,7 +1813,10 @@ final class TrackStripController {
     }
 
     private void setTrackExpanded(Track track, boolean expanded) {
-        if (!projectActionsAllowed.getAsBoolean() || arrangementCanvas == null) {
+        if (!projectActionsAllowed.getAsBoolean()) {
+            return;
+        }
+        if (arrangementCanvas == null) {
             return;
         }
         TrackFoldState state = track.getFoldState();
