@@ -14,7 +14,8 @@ import java.util.*;
  * <p>Executing this action creates a duplicate of each selected clip and
  * places the duplicated group immediately after the rightmost end beat of
  * the original selection while preserving relative spacing and source-track
- * assignments. Undoing removes the duplicated clips.</p>
+ * assignments. Undoing removes the duplicated clips; a redo puts back the
+ * same duplicates, so a redone edit of one lands on the clip that plays.</p>
  */
 public final class DuplicateClipsAction implements UndoableAction {
 
@@ -44,8 +45,10 @@ public final class DuplicateClipsAction implements UndoableAction {
 
     @Override
     public void execute() {
-        duplicatedEntries.clear();
-
+        if (!duplicatedEntries.isEmpty()) {
+            putBackDuplicates();
+            return;
+        }
         double earliestStartBeat = Double.MAX_VALUE;
         double rightmostEndBeat = Double.NEGATIVE_INFINITY;
         for (Map.Entry<Track, AudioClip> entry : entries) {
@@ -62,6 +65,20 @@ public final class DuplicateClipsAction implements UndoableAction {
             duplicate.setStartBeat(original.getStartBeat() + groupShift);
             track.addClip(duplicate);
             duplicatedEntries.add(Map.entry(track, duplicate));
+            EventBusPublisher.publish(new ClipEvent.Added(
+                    UUID.fromString(track.getId()),
+                    UUID.fromString(duplicate.getId()),
+                    Instant.now()));
+        }
+    }
+
+    /** A redo: the same copies, each reading what its original reads now. */
+    private void putBackDuplicates() {
+        for (int i = 0; i < duplicatedEntries.size(); i++) {
+            Track track = duplicatedEntries.get(i).getKey();
+            AudioClip duplicate = duplicatedEntries.get(i).getValue();
+            duplicate.takeSourceFrom(entries.get(i).getValue());
+            track.addClip(duplicate);
             EventBusPublisher.publish(new ClipEvent.Added(
                     UUID.fromString(track.getId()),
                     UUID.fromString(duplicate.getId()),

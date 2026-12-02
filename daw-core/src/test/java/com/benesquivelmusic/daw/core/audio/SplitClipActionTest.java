@@ -139,6 +139,41 @@ class SplitClipActionTest {
     }
 
     @Test
+    void aRedoneDeleteOfTheSecondHalfAfterARedoneSplitKeepsThatHalfOffTheTrack() {
+        AudioClip clip = new AudioClip("Take 1", 0.0, 8.0, null);
+        track.addClip(clip);
+        undoManager.execute(new SplitClipAction(track, clip, 3.0));
+        AudioClip secondHalf = track.getClips().getLast();
+        undoManager.execute(new RemoveClipAction(track, secondHalf));
+
+        undoManager.undo();
+        undoManager.undo();
+        undoManager.redo();
+        undoManager.redo();
+
+        assertThat(track.getClips()).as("the deleted half does not play again").containsExactly(clip);
+        assertThat(clip.getEndBeat()).as("truncated at the split beat").isEqualTo(3.0);
+    }
+
+    @Test
+    void aRedoneSplitPutsBackItsSecondHalfWithTheAudioRelinkedWhileItWasUndone() {
+        AudioClip clip = new AudioClip("Take 1", 0.0, 8.0, "missing/take1.wav");
+        track.addClip(clip);
+        undoManager.execute(new SplitClipAction(track, clip, 3.0));
+        AudioClip secondHalf = track.getClips().getLast();
+        undoManager.undo();
+        float[][] relinked = {new float[16]};
+        clip.setSourceFilePath("found/take1.wav");
+        clip.setAudioData(relinked);
+
+        undoManager.redo();
+
+        assertThat(track.getClips()).containsExactly(clip, secondHalf);
+        assertThat(secondHalf.getAudioData()).isSameAs(relinked);
+        assertThat(secondHalf.getSourceFilePath()).isEqualTo("found/take1.wav");
+    }
+
+    @Test
     void aSplitWhoseClipLeftTheTrackDoesNothingAndNeitherDoesItsUndo() {
         // A recompile between the split's undo and its redo replaced the
         // clip (split, swipe, undo swipe, undo split, redo split): splitting

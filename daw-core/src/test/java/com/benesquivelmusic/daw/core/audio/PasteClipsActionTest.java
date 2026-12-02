@@ -110,6 +110,44 @@ class PasteClipsActionTest {
     }
 
     @Test
+    void aRedoneDeleteOfThePastedClipAfterARedonePasteKeepsItOffTheTrack() {
+        Track track = new Track("Drums", TrackType.AUDIO);
+        AudioClip clip = new AudioClip("kick", 0.0, 4.0, null);
+        track.addClip(clip);
+        UndoManager undoManager = new UndoManager();
+        undoManager.execute(new PasteClipsAction(List.of(Map.entry(track, clip)), null, 8.0));
+        AudioClip pasted = track.getClips().getLast();
+        undoManager.execute(new RemoveClipAction(track, pasted));
+
+        undoManager.undo();
+        undoManager.undo();
+        undoManager.redo();
+        undoManager.redo();
+
+        assertThat(track.getClips()).as("the deleted paste does not play again").containsExactly(clip);
+    }
+
+    @Test
+    void aRedonePastePutsBackThePastedClipWithTheAudioRelinkedWhileItWasUndone() {
+        Track track = new Track("Drums", TrackType.AUDIO);
+        AudioClip clip = new AudioClip("kick", 0.0, 4.0, "missing/kick.wav");
+        track.addClip(clip);
+        UndoManager undoManager = new UndoManager();
+        undoManager.execute(new PasteClipsAction(List.of(Map.entry(track, clip)), null, 8.0));
+        AudioClip pasted = track.getClips().getLast();
+        undoManager.undo();
+        float[][] relinked = {new float[16]};
+        clip.setSourceFilePath("found/kick.wav");
+        clip.setAudioData(relinked);
+
+        undoManager.redo();
+
+        assertThat(track.getClips()).containsExactly(clip, pasted);
+        assertThat(pasted.getAudioData()).isSameAs(relinked);
+        assertThat(pasted.getSourceFilePath()).isEqualTo("found/kick.wav");
+    }
+
+    @Test
     void shouldRejectNullEntries() {
         Track track = new Track("Drums", TrackType.AUDIO);
         assertThatThrownBy(() -> new PasteClipsAction(null, track, 0.0))

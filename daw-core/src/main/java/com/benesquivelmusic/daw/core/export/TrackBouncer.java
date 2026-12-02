@@ -3,8 +3,11 @@ package com.benesquivelmusic.daw.core.export;
 import com.benesquivelmusic.daw.core.audio.AudioClip;
 import com.benesquivelmusic.daw.core.audio.ClipSourceFrames;
 import com.benesquivelmusic.daw.core.audio.RenderPipeline;
+import com.benesquivelmusic.daw.core.audio.SampleRateConversionCache;
 import com.benesquivelmusic.daw.core.track.Track;
 import com.benesquivelmusic.daw.sdk.audio.ClipGainEnvelope;
+import com.benesquivelmusic.daw.sdk.audio.SampleRateConverter.QualityTier;
+import com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata;
 
 import java.util.Arrays;
 import java.util.List;
@@ -18,7 +21,9 @@ import java.util.Objects;
  * its source window (from {@code sourceOffsetBeats}, {@code durationBeats}
  * long) is read as live playback reads it, scaled by its gain envelope, or
  * by its {@code gainDb} when it has none, and summed into the output buffer.
- * A take at another native rate is read unconverted.
+ * A take whose {@code SourceRateMetadata} names another native rate is
+ * first converted to the bounce rate, as playback converts it, and its
+ * window and gain points are read in frames of the converted buffer.
  * Overlapping clips are mixed by simple summation, and the result is
  * clamped to {@code [-1.0, 1.0]}. The output is therefore a "raw" pre-fader
  * summing of the track's clip audio — no mixer-channel volume, pan, or
@@ -62,7 +67,9 @@ public final class TrackBouncer {
      * Renders all audio clips on the given track into a single audio buffer
      * by summing each clip at its beat position. No mixer-channel
      * processing is applied — see the class javadoc for context and
-     * pointers to the full-pipeline alternative.
+     * pointers to the full-pipeline alternative. A take at another native
+     * rate is converted at {@link QualityTier#MEDIUM}, and the conversion
+     * is not kept.
      *
      * @param track      the track to bounce
      * @param sampleRate the project sample rate in Hz
@@ -75,6 +82,39 @@ public final class TrackBouncer {
      *                                  or {@code channels} is not positive
      */
     public static float[][] bounce(Track track, int sampleRate, double tempo, int channels) {
+        return render(track, sampleRate, tempo, channels, null, QualityTier.MEDIUM);
+    }
+
+    /**
+     * Renders all audio clips on the given track as
+     * {@link #bounce(Track, int, double, int)} does, converting a take at
+     * another native rate through {@code conversionCache} at {@code tier} —
+     * for a bounce of what the person was just hearing, at the tier and
+     * from the cache playback uses.
+     *
+     * @param track           the track to bounce
+     * @param sampleRate      the project sample rate in Hz
+     * @param tempo           the project tempo in BPM
+     * @param channels        the number of output channels (1 = mono, 2 = stereo)
+     * @param conversionCache the cache that holds playback's conversions
+     * @param tier            the conversion quality
+     * @return the bounced audio as {@code [channel][sample]} in [-1.0, 1.0],
+     *         or {@code null} if no clips contain audio data
+     * @throws NullPointerException     if {@code track}, {@code conversionCache}
+     *                                  or {@code tier} is null
+     * @throws IllegalArgumentException if {@code sampleRate}, {@code tempo},
+     *                                  or {@code channels} is not positive
+     */
+    public static float[][] bounce(Track track, int sampleRate, double tempo, int channels,
+                                   SampleRateConversionCache conversionCache, QualityTier tier) {
+        Objects.requireNonNull(conversionCache, "conversionCache must not be null");
+        Objects.requireNonNull(tier, "tier must not be null");
+        return render(track, sampleRate, tempo, channels, conversionCache, tier);
+    }
+
+    /** The bounce; {@code conversionCache} is {@code null} for a conversion that is not kept. */
+    private static float[][] render(Track track, int sampleRate, double tempo, int channels,
+                                    SampleRateConversionCache conversionCache, QualityTier tier) {
         Objects.requireNonNull(track, "track must not be null");
         if (sampleRate <= 0) {
             throw new IllegalArgumentException("sampleRate must be positive: " + sampleRate);
@@ -117,7 +157,7 @@ public final class TrackBouncer {
         double samplesPerBeat = ClipSourceFrames.envelopeFramesPerBeat(sampleRate, tempo);
 
         for (AudioClip clip : clips) {
-            addClipWindow(output, clip, sampleRate, tempo, samplesPerBeat);
+            addClipWindow(output, clip, sampleRate, tempo, samplesPerBeat, conversionCache, tier);
         }
 
         // Clamp to [-1.0, 1.0]
@@ -135,11 +175,17 @@ public final class TrackBouncer {
      * + durationBeats)} into the output at the clip's position, with silence
      * before the buffer's frame 0 and past its end, scaled by the gain
      * envelope when the clip has one and by {@code gainDb} otherwise — the
-     * reads and the gain of {@code RenderPipeline.renderSegment}.
+     * reads and the gain of {@code RenderPipeline.renderSegment}, read from
+     * the buffer converted to {@code sampleRate} as playback reads it.
      */
     private static void addClipWindow(float[][] output, AudioClip clip, int sampleRate, double tempo,
-                                      double samplesPerBeat) {
-        float[][] clipData = clip.getAudioData();
+                                      double samplesPerBeat, SampleRateConversionCache conversionCache,
+                                      QualityTier tier) {
+        float[][] rawData = clip.getAudioData();
+        if (ClipSourceFrames.attachedFrames(rawData) <= 0L) {
+            return;
+        }
+        float[][] clipData = atBounceRate(clip, rawData, sampleRate, conversionCache, tier);
         int audioLength = (int) ClipSourceFrames.attachedFrames(clipData);
         if (audioLength <= 0) {
             return;
@@ -176,6 +222,24 @@ public final class TrackBouncer {
                 output[ch][outStart + f] += source[srcStart + f] * gains[f];
             }
         }
+    }
+
+    /**
+     * The clip's buffer at {@code sampleRate}: the raw buffer when the clip
+     * declares no native rate or is already at that rate, else its
+     * conversion, keyed by the clip id as {@code RenderPipeline} keys it.
+     */
+    private static float[][] atBounceRate(AudioClip clip, float[][] rawData, int sampleRate,
+                                          SampleRateConversionCache conversionCache, QualityTier tier) {
+        SourceRateMetadata metadata = clip.getSourceRateMetadata();
+        if (metadata == null || !metadata.requiresConversion(sampleRate)) {
+            return rawData;
+        }
+        if (conversionCache != null) {
+            return conversionCache.get(clip.getId(), metadata, sampleRate, tier, () -> rawData);
+        }
+        return com.benesquivelmusic.daw.sdk.audio.SampleRateConverter.of(tier)
+                .process(rawData, metadata.nativeRateHz(), sampleRate);
     }
 
     /**

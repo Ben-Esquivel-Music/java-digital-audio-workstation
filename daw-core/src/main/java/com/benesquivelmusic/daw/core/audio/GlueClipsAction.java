@@ -20,7 +20,9 @@ import java.util.UUID;
  *
  * <p>Executing this action removes both clips from the track and adds a new
  * merged clip that spans from the start of the first clip to the end of the
- * second clip. Undoing restores the original two clips.</p>
+ * second clip. Undoing restores the original two clips. A redo puts back the
+ * same merged clip, with the first clip's source as it is then, so every
+ * redone edit after the glue lands on the clip that plays.</p>
  *
  * <p>The merged clip is comp output only if both clips are output of the
  * same comp ({@link AudioClip#compOutputOwner()}) — two halves of a split
@@ -151,30 +153,13 @@ public final class GlueClipsAction implements UndoableAction {
         if (!applied) {
             return;
         }
-        double mergedStart = first.getStartBeat();
-        double mergedDuration = second.getEndBeat() - first.getStartBeat();
-        merged = new AudioClip(first.getName(), mergedStart, mergedDuration,
-                first.getSourceFilePath());
-        // Both halves reference the same segments (checked at construction);
-        // the merged clip must keep referencing every one of them.
-        merged.setSourceSegmentPaths(first.getSourceSegmentPaths());
-        merged.setSourceOffsetBeats(first.getSourceOffsetBeats());
-        merged.setGainDb(first.getGainDb());
-        merged.setGainEnvelope(mergedEnvelope());
-        // One shared buffer, so one native rate: without it a take at another
-        // rate would play unconverted.
-        merged.setSourceRateMetadata(first.getSourceRateMetadata());
-        merged.setReversed(first.isReversed());
-        merged.setFadeInBeats(first.getFadeInBeats());
-        merged.setFadeInCurveType(first.getFadeInCurveType());
-        merged.setFadeOutBeats(second.getFadeOutBeats());
-        merged.setFadeOutCurveType(second.getFadeOutCurveType());
-        merged.setTimeStretchRatio(first.getTimeStretchRatio());
-        merged.setPitchShiftSemitones(first.getPitchShiftSemitones());
-        merged.setStretchQuality(first.getStretchQuality());
-        merged.setAudioData(first.getAudioData());
-        // Comp output only when both clips are the same comp's output.
-        merged.setCompOutputOwner(sameCompOutputOwner(first, second));
+        if (merged == null) {
+            merged = buildMerged();
+        } else {
+            // Off the track since the undo, the merged clip missed what
+            // re-pointed the halves on it meanwhile (a relink, a finished load).
+            merged.takeSourceFrom(first);
+        }
 
         track.removeClip(first);
         track.removeClip(second);
@@ -214,6 +199,34 @@ public final class GlueClipsAction implements UndoableAction {
             EventBusPublisher.publish(new ClipEvent.Added(
                     trackId, UUID.fromString(second.getId()), now));
         }
+    }
+
+    private AudioClip buildMerged() {
+        double mergedStart = first.getStartBeat();
+        double mergedDuration = second.getEndBeat() - first.getStartBeat();
+        AudioClip clip = new AudioClip(first.getName(), mergedStart, mergedDuration,
+                first.getSourceFilePath());
+        // Both halves reference the same segments (checked at construction);
+        // the merged clip must keep referencing every one of them.
+        clip.setSourceSegmentPaths(first.getSourceSegmentPaths());
+        clip.setSourceOffsetBeats(first.getSourceOffsetBeats());
+        clip.setGainDb(first.getGainDb());
+        clip.setGainEnvelope(mergedEnvelope());
+        // One shared buffer, so one native rate: without it a take at another
+        // rate would play unconverted.
+        clip.setSourceRateMetadata(first.getSourceRateMetadata());
+        clip.setReversed(first.isReversed());
+        clip.setFadeInBeats(first.getFadeInBeats());
+        clip.setFadeInCurveType(first.getFadeInCurveType());
+        clip.setFadeOutBeats(second.getFadeOutBeats());
+        clip.setFadeOutCurveType(second.getFadeOutCurveType());
+        clip.setTimeStretchRatio(first.getTimeStretchRatio());
+        clip.setPitchShiftSemitones(first.getPitchShiftSemitones());
+        clip.setStretchQuality(first.getStretchQuality());
+        clip.setAudioData(first.getAudioData());
+        // Comp output only when both clips are the same comp's output.
+        clip.setCompOutputOwner(sameCompOutputOwner(first, second));
+        return clip;
     }
 
     /**

@@ -1185,7 +1185,9 @@ final class TrackStripController {
                 private ClipEditOperations.Result result;
                 @Override public String description() { return "Paste Over: " + track.getName(); }
                 @Override public void execute() {
-                    result = ClipEditOperations.pasteOver(track, clipsToPaste, playhead);
+                    if (result == null || !result.redo(track)) {
+                        result = ClipEditOperations.pasteOver(track, clipsToPaste, playhead);
+                    }
                 }
                 @Override public void undo() {
                     result.undo(track);
@@ -1296,7 +1298,9 @@ final class TrackStripController {
                 private ClipEditOperations.Result result;
                 @Override public String description() { return "Crop: " + track.getName(); }
                 @Override public void execute() {
-                    result = ClipEditOperations.crop(track, selStart, selEnd);
+                    if (result == null || !result.redo(track)) {
+                        result = ClipEditOperations.crop(track, selStart, selEnd);
+                    }
                 }
                 @Override public void undo() {
                     result.undo(track);
@@ -1856,7 +1860,8 @@ final class TrackStripController {
         int bitDepth = project.getFormat().bitDepth();
         int channels = project.getFormat().channels();
         double tempo = project.getTransport().getTempo();
-        float[][] audioData = TrackBouncer.bounce(track, sampleRate, tempo, channels);
+        float[][] audioData = TrackBouncer.bounce(track, sampleRate, tempo, channels,
+                audioEngine.getSampleRateConversionCache(), audioEngine.getSrcQualityTier());
         if (audioData == null) {
             notificationBar.show(NotificationLevel.WARNING,
                     "No audio data to export for track: " + track.getName());

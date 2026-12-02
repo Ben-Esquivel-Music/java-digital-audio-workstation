@@ -7,6 +7,7 @@ import com.benesquivelmusic.daw.core.audio.AudioFormat;
 import com.benesquivelmusic.daw.core.audio.BackendStreamRung;
 import com.benesquivelmusic.daw.core.audio.StreamingProvision;
 import com.benesquivelmusic.daw.core.audio.AudioClip;
+import com.benesquivelmusic.daw.core.audioimport.WavFileReader;
 import com.benesquivelmusic.daw.core.event.DefaultEventBus;
 import com.benesquivelmusic.daw.core.event.EventBusPublisher;
 import com.benesquivelmusic.daw.core.event.SubscriberFailureSink;
@@ -16,6 +17,7 @@ import com.benesquivelmusic.daw.core.undo.UndoManager;
 import com.benesquivelmusic.daw.sdk.audio.AudioDeviceInfo;
 import com.benesquivelmusic.daw.sdk.audio.DeviceId;
 import com.benesquivelmusic.daw.sdk.audio.MockAudioBackend;
+import com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata;
 import com.benesquivelmusic.daw.sdk.event.DawEvent;
 import com.benesquivelmusic.daw.sdk.event.EventBus;
 
@@ -47,6 +49,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.File;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -338,6 +341,37 @@ class ArrangementEditsAreRefusedWhileProjectActionsAreNotAllowedTest {
         assertThat(onFx(() -> rig.vox.getInputDevice())).isPresent();
         assertThat(onFx(() -> io.getTooltip().getText())).isEqualTo("Input: " + picked.getLast().qualifiedName());
         assertThat(rig.dirtyMarks).hasValue(1);
+    }
+
+    /**
+     * 342-R26: a take recorded at another rate, trimmed to its second
+     * beat, is exported converted to the project's rate, so its window is
+     * heard rather than read past the end of the unconverted buffer.
+     */
+    @Test
+    void anExportedTakeAtAnotherNativeRateIsHeardInItsTrimmedWindow() throws Exception {
+        int nativeRate = 24_000;
+        double tempo = onFx(() -> rig.project.getTransport().getTempo());
+        int nativeFramesPerBeat = (int) Math.round(nativeRate * 60.0 / tempo);
+        float[][] take = new float[1][2 * nativeFramesPerBeat];
+        Arrays.fill(take[0], 0.5f);
+        AudioClip secondBeat = new AudioClip("Take 2", 1.0, 1.0, null);
+        secondBeat.setSourceOffsetBeats(1.0);
+        secondBeat.setAudioData(take);
+        secondBeat.setSourceRateMetadata(SourceRateMetadata.of(nativeRate, 1));
+        runOnFx(() -> rig.vox.addClip(secondBeat));
+        rig.allowed.set(true);
+        File target = workspace.resolve("take.wav").toFile();
+
+        assertThat(onFx(() -> rig.controller.exportTrackAsWav(rig.vox, target))).as("admitted").isTrue();
+
+        float[][] written = WavFileReader.read(target.toPath()).audioData();
+        int framesPerBeat = (int) Math.round(FORMAT.sampleRate() * 60.0 / tempo);
+        float peak = 0f;
+        for (int frame = framesPerBeat; frame < Math.min(2 * framesPerBeat, written[0].length); frame++) {
+            peak = Math.max(peak, Math.abs(written[0][frame]));
+        }
+        assertThat(peak).as("the take's second beat is heard in its window").isGreaterThan(0.4f);
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────

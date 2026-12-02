@@ -5,6 +5,8 @@ import com.benesquivelmusic.daw.core.track.Track;
 import com.benesquivelmusic.daw.core.track.TrackType;
 import com.benesquivelmusic.daw.sdk.audio.ClipGainEnvelope;
 import com.benesquivelmusic.daw.sdk.audio.CurveShape;
+import com.benesquivelmusic.daw.sdk.audio.SampleRateConverter;
+import com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
@@ -246,6 +248,46 @@ class TrackBouncerTest {
             double expected = 0.5 * ride.linearAtFrame(sourceStart + frame);
             assertThat((double) result[0][frame]).as("frame %d", frame).isCloseTo(expected, offset(1e-5));
         }
+    }
+
+    @Test
+    void aTrimmedTakeAtAnotherNativeRateBouncesItsWindowConvertedToTheBounceRate() {
+        int nativeRate = 48_000;
+        int bounceRate = 96_000;
+        float[][] take = new float[1][nativeRate];
+        Arrays.fill(take[0], 0, nativeRate / 2, 0.1f);
+        Arrays.fill(take[0], nativeRate / 2, nativeRate, -0.4f);
+        AudioClip clip = new AudioClip("second beat", 1.0, 1.0, null);
+        clip.setSourceOffsetBeats(1.0);
+        clip.setGainDb(-6.0);
+        clip.setAudioData(take);
+        clip.setSourceRateMetadata(SourceRateMetadata.of(nativeRate, 1));
+        Track track = new Track("Audio 1", TrackType.AUDIO);
+        track.addClip(clip);
+
+        float[][] result = TrackBouncer.bounce(track, bounceRate, TEMPO, 1);
+
+        float[] converted = SampleRateConverter.of(SampleRateConverter.QualityTier.MEDIUM)
+                .process(take[0], nativeRate, bounceRate);
+        float gain = (float) Math.pow(10.0, -6.0 / 20.0);
+        int clipStart = bounceRate / 2;
+        assertThat(result[0]).hasSize(bounceRate);
+        float beforePeak = 0f;
+        for (int frame = 0; frame < clipStart; frame++) {
+            beforePeak = Math.max(beforePeak, Math.abs(result[0][frame]));
+        }
+        assertThat(beforePeak).as("silence before the clip").isZero();
+        float clipPeak = 0f;
+        int firstMismatch = -1;
+        for (int frame = clipStart; frame < bounceRate; frame++) {
+            clipPeak = Math.max(clipPeak, Math.abs(result[0][frame]));
+            if (firstMismatch < 0 && result[0][frame] != converted[frame] * gain) {
+                firstMismatch = frame;
+            }
+        }
+        assertThat(clipPeak).as("the clip's window is heard").isGreaterThan(0.1f);
+        assertThat(firstMismatch).as("first frame that is not the converted second beat times the gain")
+                .isEqualTo(-1);
     }
 
     @Test

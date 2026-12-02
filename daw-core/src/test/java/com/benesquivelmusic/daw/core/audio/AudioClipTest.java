@@ -3,6 +3,8 @@ package com.benesquivelmusic.daw.core.audio;
 import com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -638,5 +640,34 @@ class AudioClipTest {
         assertThatThrownBy(() -> clip.trimmedCopy(1.0, 4.0)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> clip.trimmedCopy(3.0, 7.0)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> clip.trimmedCopy(4.0, 4.0)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void takeSourceFromSwapsASegmentedSourceAndAPlainOneEitherWay() {
+        AudioClip segmented = new AudioClip("Take", 0.0, 4.0, null);
+        segmented.setSourceSegmentPaths(List.of("/takes/a-1.wav", "/takes/a-2.wav"));
+        float[][] segmentedAudio = new float[1][8];
+        SourceRateMetadata segmentedRate = SourceRateMetadata.of(48_000, 1);
+        segmented.setAudioData(segmentedAudio);
+        segmented.setSourceRateMetadata(segmentedRate);
+        AudioClip plain = new AudioClip("Import", 2.0, 2.0, "/imports/b.wav");
+        float[][] plainAudio = new float[2][4];
+        plain.setAudioData(plainAudio);
+
+        AudioClip tookPlain = segmented.duplicate();
+        tookPlain.takeSourceFrom(plain);
+        AudioClip tookSegmented = plain.duplicate();
+        tookSegmented.takeSourceFrom(segmented);
+
+        assertThat(tookPlain.getSourceFilePath()).isEqualTo("/imports/b.wav");
+        assertThat(tookPlain.getSourceSegmentPaths()).isEmpty();
+        assertThat(tookPlain.getSourceRateMetadata()).isNull();
+        assertThat(tookPlain.getAudioData()).isSameAs(plainAudio);
+        assertThat(tookPlain.getStartBeat()).as("nothing but the source changes").isEqualTo(0.0);
+        assertThat(tookSegmented.getSourceFilePath()).isEqualTo("/takes/a-1.wav");
+        assertThat(tookSegmented.getSourceSegmentPaths()).containsExactly("/takes/a-1.wav", "/takes/a-2.wav");
+        assertThat(tookSegmented.getSourceRateMetadata()).isSameAs(segmentedRate);
+        assertThat(tookSegmented.getAudioData()).isSameAs(segmentedAudio);
+        assertThat(tookSegmented.getStartBeat()).isEqualTo(2.0);
     }
 }

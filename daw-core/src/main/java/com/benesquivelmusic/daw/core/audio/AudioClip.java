@@ -225,6 +225,26 @@ public final class AudioClip implements TimelineRegion, Clip {
         }
     }
 
+    /**
+     * Makes this clip read what {@code other} reads: its source file path,
+     * source segment list, source-rate metadata and audio buffer, whatever
+     * this clip held before. Nothing else changes.
+     *
+     * <p>For a clip an edit put back on its track after it was off it — a
+     * redo re-adding the clip it built the first time — while a relink, a
+     * Save As or a finished load re-pointed only the clips on the track.</p>
+     *
+     * @param other the clip whose source this clip takes; not {@code null}
+     */
+    public void takeSourceFrom(AudioClip other) {
+        Objects.requireNonNull(other, "other must not be null");
+        // Both fields at once: the other clip's pair already keeps the head invariant.
+        this.sourceSegmentPaths = other.sourceSegmentPaths;
+        this.sourceFilePath = other.sourceFilePath;
+        this.sourceRateMetadata = other.sourceRateMetadata;
+        this.audioData = other.audioData;
+    }
+
     /** Returns the clip gain in dB. */
     public double getGainDb() {
         return gainDb;

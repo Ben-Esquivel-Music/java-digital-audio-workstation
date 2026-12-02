@@ -18,7 +18,8 @@ import java.util.*;
  * track (paste-to-different-track) <em>or</em> back to their original source
  * tracks.</p>
  *
- * <p>Undoing removes the pasted clips; redoing re-adds them.</p>
+ * <p>Undoing removes the pasted clips; redoing re-adds the same clips, so a
+ * redone edit of one lands on the clip that plays.</p>
  */
 public final class PasteClipsAction implements UndoableAction {
 
@@ -65,8 +66,10 @@ public final class PasteClipsAction implements UndoableAction {
 
     @Override
     public void execute() {
-        pastedEntries.clear();
-
+        if (!pastedEntries.isEmpty()) {
+            putBackPastedClips();
+            return;
+        }
         double earliestBeat = Double.MAX_VALUE;
         for (Map.Entry<Track, AudioClip> entry : sourceEntries) {
             double start = entry.getValue().getStartBeat();
@@ -86,6 +89,20 @@ public final class PasteClipsAction implements UndoableAction {
             EventBusPublisher.publish(new ClipEvent.Added(
                     UUID.fromString(destination.getId()),
                     UUID.fromString(duplicate.getId()),
+                    Instant.now()));
+        }
+    }
+
+    /** A redo: the same pasted clips, each reading what its source clip reads now. */
+    private void putBackPastedClips() {
+        for (int i = 0; i < pastedEntries.size(); i++) {
+            Track destination = pastedEntries.get(i).getKey();
+            AudioClip pasted = pastedEntries.get(i).getValue();
+            pasted.takeSourceFrom(sourceEntries.get(i).getValue());
+            destination.addClip(pasted);
+            EventBusPublisher.publish(new ClipEvent.Added(
+                    UUID.fromString(destination.getId()),
+                    UUID.fromString(pasted.getId()),
                     Instant.now()));
         }
     }

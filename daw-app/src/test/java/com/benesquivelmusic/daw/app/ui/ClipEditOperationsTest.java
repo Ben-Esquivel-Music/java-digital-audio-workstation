@@ -152,6 +152,33 @@ class ClipEditOperationsTest {
         assertThat(track.getClips().get(0)).isSameAs(existing);
     }
 
+    @Test
+    void aRedonePasteOverPutsBackItsClipsWithTheAudioRelinkedWhileItWasUndone() {
+        Track track = new Track("Audio 1", TrackType.AUDIO);
+        AudioClip drums = new AudioClip("drums", 4.0, 8.0, "missing/drums.wav");
+        track.addClip(drums);
+        AudioClip vocal = new AudioClip("vocal", 0.0, 4.0, "missing/vocal.wav");
+        ClipEditOperations.Result result = ClipEditOperations.pasteOver(track, List.of(vocal), 6.0);
+        List<AudioClip> afterThePaste = List.copyOf(track.getClips());
+        result.undo(track);
+        float[][] relinkedDrums = {new float[16]};
+        float[][] relinkedVocal = {new float[16]};
+        relink(drums, "found/drums.wav", relinkedDrums);
+        relink(vocal, "found/vocal.wav", relinkedVocal);
+
+        assertThat(result.redo(track)).isTrue();
+
+        assertThat(track.getClips()).containsExactlyInAnyOrderElementsOf(afterThePaste);
+        List<AudioClip> sorted = byStart(track.getClips());
+        assertThat(sorted).hasSize(3);
+        for (AudioClip remnant : List.of(sorted.get(0), sorted.get(2))) {
+            assertThat(remnant.getAudioData()).isSameAs(relinkedDrums);
+            assertThat(remnant.getSourceFilePath()).isEqualTo("found/drums.wav");
+        }
+        assertThat(sorted.get(1).getAudioData()).isSameAs(relinkedVocal);
+        assertThat(sorted.get(1).getSourceFilePath()).isEqualTo("found/vocal.wav");
+    }
+
     // ── Trim to Selection ───────────────────────────────────────────────────
 
     @Test
@@ -353,6 +380,33 @@ class ClipEditOperationsTest {
         assertThat(track.getClips().get(0)).isSameAs(clip);
     }
 
+    @Test
+    void aRedoneCropPutsBackItsTrimmedCopyWithTheAudioRelinkedWhileItWasUndone() {
+        Track track = new Track("Audio 1", TrackType.AUDIO);
+        AudioClip vocal = new AudioClip("vocal", 2.0, 10.0, "missing/vocal.wav");
+        track.addClip(vocal);
+        track.addClip(new AudioClip("tail", 14.0, 2.0, null));
+        ClipEditOperations.Result result = ClipEditOperations.crop(track, 4.0, 8.0);
+        List<AudioClip> afterTheCrop = List.copyOf(track.getClips());
+        result.undo(track);
+        float[][] relinked = {new float[16]};
+        relink(vocal, "found/vocal.wav", relinked);
+
+        assertThat(result.redo(track)).isTrue();
+
+        assertThat(track.getClips()).containsExactlyInAnyOrderElementsOf(afterTheCrop);
+        assertThat(track.getClips()).hasSize(1);
+        AudioClip trimmed = track.getClips().getFirst();
+        assertThat(trimmed.getAudioData()).isSameAs(relinked);
+        assertThat(trimmed.getSourceFilePath()).isEqualTo("found/vocal.wav");
+    }
+
+    /** Re-points a clip at a found file, as a relink does for a clip on its track. */
+    private static void relink(AudioClip clip, String path, float[][] audio) {
+        clip.setSourceFilePath(path);
+        clip.setAudioData(audio);
+    }
+
     // ── Comp output (PR #984 review, F4) ────────────────────────────────────
 
     @Test
@@ -468,7 +522,11 @@ class ClipEditOperationsTest {
         undo.execute(new UndoableAction() {
             private ClipEditOperations.Result result;
             @Override public String description() { return "Paste Over"; }
-            @Override public void execute() { result = ClipEditOperations.pasteOver(track, List.of(fill), 3.0); }
+            @Override public void execute() {
+                if (result == null || !result.redo(track)) {
+                    result = ClipEditOperations.pasteOver(track, List.of(fill), 3.0);
+                }
+            }
             @Override public void undo() { result.undo(track); }
         });
         assertComp(track, new double[][] {{0, 3}, {5, 8}}, new int[] {0, 0}, 1);
@@ -497,7 +555,11 @@ class ClipEditOperationsTest {
         undo.execute(new UndoableAction() {
             private ClipEditOperations.Result result;
             @Override public String description() { return "Crop"; }
-            @Override public void execute() { result = ClipEditOperations.crop(track, 2.0, 6.0); }
+            @Override public void execute() {
+                if (result == null || !result.redo(track)) {
+                    result = ClipEditOperations.crop(track, 2.0, 6.0);
+                }
+            }
             @Override public void undo() { result.undo(track); }
         });
         assertComp(track, new double[][] {{2, 6}}, new int[] {0}, 0);

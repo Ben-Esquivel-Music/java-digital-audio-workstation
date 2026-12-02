@@ -15,9 +15,11 @@ import java.util.UUID;
  * <p>Executing this action splits the clip into two parts: the original clip
  * is truncated to end at the split point, and a new clip covering the
  * remainder is added to the same track. Undoing the action restores the
- * original clip's properties and removes the second clip from the track.
- * Both halves keep the clip's comp owner ({@link AudioClip#splitAt}), so a
- * recompile replaces both.</p>
+ * original clip's properties and removes the second clip from the track. A
+ * redo truncates the clip again and puts back the same second clip, so a
+ * redone edit of that half lands on the clip that plays. Both halves keep
+ * the clip's comp owner ({@link AudioClip#splitAt}), so a recompile
+ * replaces both.</p>
  *
  * <p>A split whose clip is no longer on the track when it runs does nothing,
  * and neither does its undo. That happens to a redo of a split of comp
@@ -67,7 +69,14 @@ public final class SplitClipAction implements UndoableAction {
         }
         originalDuration = clip.getDurationBeats();
         originalFadeOutBeats = clip.getFadeOutBeats();
-        secondClip = clip.splitAt(splitBeat);
+        if (secondClip == null) {
+            secondClip = clip.splitAt(splitBeat);
+        } else {
+            // The truncation splitAt made, which is what undo reverts.
+            clip.setDurationBeats(splitBeat - clip.getStartBeat());
+            clip.setFadeOutBeats(0.0);
+            secondClip.takeSourceFrom(clip);
+        }
         track.addClip(secondClip);
         // Compound-order semantics: trim the original clip first, then
         // surface the new sibling. Subscribers can rely on this ordering

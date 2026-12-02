@@ -110,6 +110,55 @@ class GlueClipsActionTest {
     }
 
     @Test
+    void aRedoneGainEditAfterARedoneGlueLandsOnTheMergedClipThatPlays() {
+        float[][] buffer = new float[1][8 * (int) FRAMES_PER_BEAT];
+        AudioClip first = new AudioClip("A", 0.0, 4.0, "/audio/a.wav");
+        first.setAudioData(buffer);
+        AudioClip second = new AudioClip("B", 4.0, 4.0, "/audio/a.wav");
+        second.setSourceOffsetBeats(4.0);
+        second.setAudioData(buffer);
+        track.addClip(first);
+        track.addClip(second);
+        undoManager.execute(new GlueClipsAction(track, first, second, RATE, TEMPO));
+        AudioClip merged = track.getClips().getFirst();
+        ClipGainEnvelope dip = new ClipGainEnvelope(List.of(
+                new BreakpointDb(0L, 0.0, CurveShape.LINEAR),
+                new BreakpointDb(2 * FRAMES_PER_BEAT, -12.0, CurveShape.LINEAR)));
+        undoManager.execute(new SetClipGainEnvelopeAction(merged, dip));
+
+        undoManager.undo();
+        undoManager.undo();
+        undoManager.redo();
+        undoManager.redo();
+
+        assertThat(track.getClips()).singleElement().isSameAs(merged);
+        assertThat(merged.getGainEnvelope()).isSameAs(dip);
+    }
+
+    @Test
+    void aRedoneGlueTakesTheAudioThatLandedOnItsHalvesWhileItWasUndone() {
+        AudioClip first = new AudioClip("A", 0.0, 4.0, null);
+        AudioClip second = new AudioClip("B", 4.0, 4.0, null);
+        track.addClip(first);
+        track.addClip(second);
+        undoManager.execute(new GlueClipsAction(track, first, second, RATE, TEMPO));
+        AudioClip merged = track.getClips().getFirst();
+        undoManager.undo();
+        float[][] loaded = new float[1][8 * (int) FRAMES_PER_BEAT];
+        SourceRateMetadata rate = SourceRateMetadata.of(44_100, 1);
+        for (AudioClip half : List.of(first, second)) {
+            half.setAudioData(loaded);
+            half.setSourceRateMetadata(rate);
+        }
+
+        undoManager.redo();
+
+        assertThat(track.getClips()).singleElement().isSameAs(merged);
+        assertThat(merged.getAudioData()).isSameAs(loaded);
+        assertThat(merged.getSourceRateMetadata()).isSameAs(rate);
+    }
+
+    @Test
     void shouldHaveCorrectDescription() {
         AudioClip first = new AudioClip("A", 0.0, 4.0, null);
         AudioClip second = new AudioClip("B", 4.0, 4.0, null);
