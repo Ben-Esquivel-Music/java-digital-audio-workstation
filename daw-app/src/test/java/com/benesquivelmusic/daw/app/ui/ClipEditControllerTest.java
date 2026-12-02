@@ -77,6 +77,31 @@ class ClipEditControllerTest {
     }
 
     @Test
+    void aKeyboardSlipOfAClipWithAttachedAudioStopsAtTheSourceEnd() {
+        DawProject project = new DawProject("Test", AudioFormat.CD_QUALITY);
+        project.getTransport().setTempo(120.0);
+        Track track = new Track("Track 1", TrackType.AUDIO);
+        project.addTrack(track);
+
+        AudioClip clip = new AudioClip("Loop", 0.0, 4.0, null);
+        clip.setSourceOffsetBeats(3.5);
+        clip.setAudioData(new float[][] { new float[8 * 22_050] });   // 8 beats at 44.1 kHz and 120 BPM
+        track.addClip(clip);
+
+        UndoManager undoManager = new UndoManager();
+        SelectionModel selectionModel = new SelectionModel();
+        selectionModel.selectClip(track, clip);
+
+        TestHost host = new TestHost(project, undoManager, selectionModel);
+        ClipEditController controller = new ClipEditController(host.deps());
+
+        // One grid step left asks for offset 4.5; the window ends with the source at 4.0.
+        controller.onSlipLeftByGrid();
+
+        assertThat(clip.getSourceOffsetBeats()).isCloseTo(4.0, within(1e-9));
+    }
+
+    @Test
     void onSlipLeftByGridShouldIncreaseAudioSourceOffset() {
         DawProject project = new DawProject("Test", AudioFormat.CD_QUALITY);
         Track track = new Track("Track 1", TrackType.AUDIO);
@@ -659,7 +684,8 @@ class ClipEditControllerTest {
                     project::getRippleMode,
                     () -> 1.0,
                     () -> undoManager.undo(),
-                    () -> true);
+                    () -> true,
+                    () -> project.getFormat().sampleRate());
         }
     }
 }

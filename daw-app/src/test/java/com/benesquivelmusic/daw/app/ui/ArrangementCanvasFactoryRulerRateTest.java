@@ -1,5 +1,6 @@
 package com.benesquivelmusic.daw.app.ui;
 
+import com.benesquivelmusic.daw.app.ui.peaks.PeakCache;
 import com.benesquivelmusic.daw.core.audio.AudioFormat;
 import com.benesquivelmusic.daw.core.project.DawProject;
 import com.benesquivelmusic.daw.core.transport.Transport;
@@ -144,7 +145,7 @@ class ArrangementCanvasFactoryRulerRateTest {
         VBox column = new VBox(rulerHost, content);
         new Scene(column, 800, 400);
         ArrangementCanvasFactory.Result result = ArrangementCanvasFactory.create(content, host, beat -> { },
-                new ArrangementNavigator());
+                new ArrangementNavigator(), new PeakCache(Runnable::run, Runnable::run));
         rulerHost.getChildren().add(result.ruler());
         column.applyCss();
         column.layout();
@@ -188,6 +189,7 @@ class ArrangementCanvasFactoryRulerRateTest {
         @Override public void onTimeStretchClip() { }
         @Override public void onPitchShiftClip() { }
         @Override public boolean projectActionsAllowed() { return true; }
+        @Override public double playbackRateHz() { return live.get().getFormat().sampleRate(); }
     }
 
     private static <T> T computeOnFx(Callable<T> action) throws Exception {

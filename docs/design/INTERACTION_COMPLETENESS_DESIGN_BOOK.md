@@ -512,6 +512,15 @@ The same cache serves the arrangement, the editor waveform panel, album previews
 per-frame rescan is the cost of not having it; four independent caches would repeat
 §1.2's divergent-copy mistake at the data layer.
 
+*As built in story 342: a pyramid is computed once per source buffer, keyed on the
+buffer's identity (`PeakCache`, a weak map), never per source window, and nothing is
+invalidated: an edit that changes the audio installs a new buffer, which gets its own
+pyramid. The base level is 64 frames per bucket (`PeakPyramid.BASE_FRAMES_PER_BUCKET`),
+each bucket holding the min and max across all channels and a mean square. Painting
+reads the coarsest level whose bucket is no wider than the frames one pixel covers. The
+cache serves the arrangement (main and take lanes) and the Editor panel; Album Assembly
+previews are not fed (no album entry holds audio).*
+
 ### 3.3 The command registry
 
 One entry per user-invocable command: stable id, display label, category, handler,
@@ -669,6 +678,13 @@ so a session taller than the view still scrolls (`ArrangementNavigator.fitAll`).
 | Pencil on MIDI track | Creates/extends MIDI content or no-ops with a hint — never a phantom AudioClip | Phantom clip (`ClipInteractionController.java:1004`) |
 | Ruler frame→beat conversion | Uses the live session rate | 44.1 kHz constant (`TimelineRuler.java:105`) — honesty rule here; arming is story 328's (Book 2) |
 
+*As built in story 342: `setSamplesPerBeat` and `setSessionRateHz` were removed, not
+wired; the canvas reads the playback rate (the engine's live rate, else the project
+rate) and the tempo at every paint (`ArrangementCanvas.setTimebase`), and the SRC badge
+names the playback rate. Album Assembly previews are not fed. Right-edge trim does not
+reuse the slip handler's length, which was 0 for every imported clip: trim, slip and
+keyboard slip share `ClipSourceFrames.sourceLengthBeats`.*
+
 ### 5.3 Drag feedback contract (story 343)
 
 | Phase | Presenter must render | Source of truth |
@@ -784,6 +800,11 @@ Two scans:
 2. **No permanent placeholders.** No menu item constructed disabled-forever
    ("Coming soon" tooltips, unconditional setDisable at build time). Conditional
    enablement through `MenuEnablementPolicy` is of course fine.
+
+*As built in story 342: `setSamplesPerBeat` and `setSessionRateHz` no longer exist (the
+canvas reads rate and tempo at paint), so they leave the seam list instead of gaining a
+caller. `setWaveformData` feeds the Editor panel from `EditorWaveformFeed`; that wiring
+is read from production bytecode by `ArrangementViewportWiringTest`.*
 
 ### 6.3 Harness C — visual conformance (lands with story 347)
 
@@ -923,6 +944,11 @@ the waveform visibly shifts (fails today); select a clip: the Editor panel shows
 waveform (fails today); a 44.1 kHz import into a 96 kHz session shows the badge;
 strips align with lanes with an automation lane expanded.
 
+*As built in story 342: an import is converted to the project rate when it is imported
+and carries no rate metadata, so it never shows the badge; a recorded take at another
+rate than the engine's does. The beat-label row and strip and lane alignment were
+delivered by story 341, and Album Assembly previews are not fed.*
+
 **Unblocks.** Stage 7's economy work (the cache it needs now exists); **story 027 —
 browser sample preview (existing, deferred scope)** — row thumbnails become a small
 consumer of the same peak-cache infrastructure; honest take-lane rendering for Book 2's
@@ -1053,6 +1079,12 @@ harness reaches its full three-scan strength.
 | Glow / motion / theme violations | `TransportGlowAnimator.java:40‑68`, `GpuCanvas.java:439`, `SpectrumDisplay.java:40‑42`; conforming patterns `controls/LevelMeter.java:167`, `ButtonPressAnimator.java:57` |
 | Sentinel harness | `daw-app/src/test/.../ui/SourceScanSupport.java` + the `RunLaterConsolidationTest`/`LegacyHardcodedColorAuditTest`/`EveryDialogConformsTest` family |
 | Stale-ruler transport (Book 1's fix) | `ArrangementCanvasFactory.java:49`, `TimelineRuler.java:118`, `MainController.java:1453/2384`, `DawProject.java:129` |
+
+*As built in story 342: the peak cache is `daw-app/.../ui/peaks/PeakPyramid.java` and
+`PeakCache.java`, and `ClipWaveformRenderer` no longer reads samples. The Editor's
+`AudioEditorView` and its `WaveformDisplay` are fed by `EditorWaveformFeed`; only the
+Album Assembly previews stay empty. `ArrangementCanvas.setSamplesPerBeat` and
+`setSessionRateHz` (the `:175/185` seams) are removed.*
 
 ## Appendix B — Cross-references
 

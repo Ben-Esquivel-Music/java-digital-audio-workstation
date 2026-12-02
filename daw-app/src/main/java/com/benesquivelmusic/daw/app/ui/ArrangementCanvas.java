@@ -1,16 +1,18 @@
 package com.benesquivelmusic.daw.app.ui;
 
+import com.benesquivelmusic.daw.app.ui.marshal.FxDispatcher;
+import com.benesquivelmusic.daw.app.ui.peaks.PeakCache;
 import com.benesquivelmusic.daw.core.audio.AudioClip;
+import com.benesquivelmusic.daw.core.audio.ClipSourceFrames;
 import com.benesquivelmusic.daw.core.automation.AutomationData;
 import com.benesquivelmusic.daw.core.automation.AutomationLane;
 import com.benesquivelmusic.daw.core.automation.AutomationParameter;
-import com.benesquivelmusic.daw.core.comping.CompRegion;
 import com.benesquivelmusic.daw.core.comping.TakeComping;
-import com.benesquivelmusic.daw.core.comping.TakeLane;
 import com.benesquivelmusic.daw.core.midi.MidiClip;
 import com.benesquivelmusic.daw.core.track.Track;
 import com.benesquivelmusic.daw.core.track.TrackFoldState;
 import com.benesquivelmusic.daw.core.track.TrackType;
+import com.benesquivelmusic.daw.sdk.audio.ClipGainEnvelope;
 
 import javafx.scene.canvas.Canvas;
 import javafx.scene.canvas.GraphicsContext;
@@ -22,6 +24,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.function.DoubleSupplier;
 import java.util.function.Function;
 import com.benesquivelmusic.daw.app.ui.theme.HardcodedColorAllowed;
 
@@ -32,7 +36,8 @@ import com.benesquivelmusic.daw.app.ui.theme.HardcodedColorAllowed;
  * <p>Drawing is delegated to focused renderer utilities
  * ({@link TrackLaneRenderer}, {@link ClipOverlayRenderer},
  * {@link ClipWaveformRenderer}, {@link ClipMidiPreviewRenderer},
- * {@link AutomationLaneRenderer}, {@link TransportOverlayRenderer}) so
+ * {@link TakeLaneRenderer}, {@link AutomationLaneRenderer},
+ * {@link TransportOverlayRenderer}) so
  * this class is limited to state management, layout math, hit-testing,
  * and orchestration.</p>
  *
@@ -72,21 +77,19 @@ public final class ArrangementCanvas extends Pane {
      */
     static final double TAKE_LANE_HEIGHT = 40.0;
 
-    /** Inset of a take-lane clip body and its name label from the lane edge. */
-    private static final double TAKE_LANE_INSET = 4.0;
-
     private final Canvas canvas;
 
     private List<Track> tracks = List.of();
     private final ArrangementNavigator navigator;
-    private double samplesPerBeat = 0.0;
+    /** The window's peaks of every clip buffer; the canvas repaints when it installs some. */
+    private final PeakCache peakCache;
     /**
-     * Active session sample rate in Hz used to detect rate-mismatched
-     * clips and render the "↻ native→session" badge (story 126). A
-     * value of {@code 0} disables the badge entirely; the canvas falls
-     * back to {@code 0} until the controller wires the live rate.
+     * The rate and tempo playback reads clip sources at (342-R1), read at
+     * each paint so a tempo change or an Audio Settings rate change needs no
+     * re-feed. {@code 0} until wired: no waveform, envelope or SRC badge.
      */
-    private int sessionRateHz = 0;
+    private DoubleSupplier playbackRateHz = () -> 0.0;
+    private DoubleSupplier tempoBpm = () -> 0.0;
     private double playheadBeat = -1.0;
     private boolean autoScroll = true;
     private double trimPreviewBeat = -1.0;
@@ -130,6 +133,9 @@ public final class ArrangementCanvas extends Pane {
      */
     private Function<AudioClip, ClipAudioState> clipAudioStates = ClipAudioState::unmanaged;
 
+    /** The gain envelope drawn on each clip: its own, or an uncommitted point drag's preview. */
+    private Function<AudioClip, Optional<ClipGainEnvelope>> gainEnvelopes = AudioClip::gainEnvelope;
+
     /**
      * Tracks which track IDs have their automation lane expanded.
      * Key: track ID, Value: the selected {@link AutomationParameter}.
@@ -144,7 +150,12 @@ public final class ArrangementCanvas extends Pane {
     }
 
     ArrangementCanvas(ArrangementNavigator navigator) {
+        this(navigator, PeakCache.onVirtualThreads(FxDispatcher.getDefault()));
+    }
+
+    ArrangementCanvas(ArrangementNavigator navigator, PeakCache peakCache) {
         this.navigator = Objects.requireNonNull(navigator);
+        this.peakCache = Objects.requireNonNull(peakCache, "peakCache must not be null");
         this.canvas = new Canvas();
         getChildren().add(canvas);
 
@@ -154,6 +165,7 @@ public final class ArrangementCanvas extends Pane {
         widthProperty().addListener(_ -> resizeViewport());
         heightProperty().addListener(_ -> resizeViewport());
         navigator.addChangeListener(this::redraw);
+        peakCache.addDrainListener(this::redraw);
     }
 
     private void resizeViewport() {
@@ -192,6 +204,10 @@ public final class ArrangementCanvas extends Pane {
         redraw();
     }
 
+    void setGainEnvelopes(Function<AudioClip, Optional<ClipGainEnvelope>> envelopes) {
+        this.gainEnvelopes = Objects.requireNonNull(envelopes, "envelopes must not be null");
+    }
+
     /** Sets the horizontal scale (pixels per beat) and redraws. */
     public void setPixelsPerBeat(double pixelsPerBeat) {
         if (pixelsPerBeat <= 0) {
@@ -201,23 +217,31 @@ public final class ArrangementCanvas extends Pane {
     }
 
     /**
-     * Sets the session's samples-per-beat (= sample rate &times; 60 / tempo)
-     * used to position per-clip gain-envelope breakpoints. Pass {@code 0.0}
-     * (the default) to disable the envelope overlay.
+     * Sets where each paint reads the playback rate and tempo from, once,
+     * and redraws.
+     *
+     * @param playbackRateHz the engine's live rate, else the project rate
+     * @param tempoBpm       the transport's tempo, the one playback uses
      */
-    public void setSamplesPerBeat(double samplesPerBeat) {
-        this.samplesPerBeat = Math.max(0.0, samplesPerBeat);
+    void setTimebase(DoubleSupplier playbackRateHz, DoubleSupplier tempoBpm) {
+        this.playbackRateHz = Objects.requireNonNull(playbackRateHz, "playbackRateHz must not be null");
+        this.tempoBpm = Objects.requireNonNull(tempoBpm, "tempoBpm must not be null");
         redraw();
     }
 
-    /**
-     * Sets the active session sample rate in Hz used to render the
-     * SRC-mismatch badge on clips whose native rate differs (story 126).
-     * Pass {@code 0} to disable the badge.
-     */
-    public void setSessionRateHz(int sessionRateHz) {
-        this.sessionRateHz = Math.max(0, sessionRateHz);
-        redraw();
+    /** The playback rate the canvas draws with, for hit tests that must agree with it. */
+    double playbackRateHz() {
+        return playbackRateHz.getAsDouble();
+    }
+
+    /** The tempo the canvas draws with. */
+    double tempoBpm() {
+        return tempoBpm.getAsDouble();
+    }
+
+    /** The frames per beat the canvas places gain-envelope points at. */
+    double envelopeFramesPerBeat() {
+        return ClipSourceFrames.envelopeFramesPerBeat(playbackRateHz(), tempoBpm());
     }
 
     /** Sets the horizontal scroll offset in beats and redraws. */
@@ -679,6 +703,17 @@ public final class ArrangementCanvas extends Pane {
         return automationLaneRenderHeight(tracks.get(trackIndex));
     }
 
+    /** The top and height of an automation lane a press may edit, in canvas space. */
+    record AutomationLaneBounds(double top, double height) {}
+
+    /** The track's expanded automation lane; empty when it is hidden or folded to its summary strip (342-R16). */
+    Optional<AutomationLaneBounds> editableAutomationLane(int trackIndex) {
+        if (automationLaneHeight(trackIndex) <= 0.0 || tracks.get(trackIndex).getFoldState().automationFolded()) {
+            return Optional.empty();
+        }
+        return Optional.of(new AutomationLaneBounds(automationLaneY(trackIndex), automationLaneHeight(trackIndex)));
+    }
+
     // ── Rendering ──────────────────────────────────────────────────────────
 
     double computeLaneY(int trackIndex) {
@@ -735,6 +770,9 @@ public final class ArrangementCanvas extends Pane {
     }
 
     private void drawClips(GraphicsContext gc, double canvasWidth, double canvasHeight) {
+        ClipAudioPaint paint = new ClipAudioPaint(peakCache::lookup, playbackRateHz(), tempoBpm(), gainEnvelopes);
+        TakeLaneRenderer.Viewport viewport = new TakeLaneRenderer.Viewport(
+                getPixelsPerBeat(), getScrollXBeats(), canvasWidth, canvasHeight);
         for (int i = 0; i < tracks.size(); i++) {
             Track track = tracks.get(i);
             double laneY = navigator.rowTop(i);
@@ -755,7 +793,7 @@ public final class ArrangementCanvas extends Pane {
                     ClipOverlayRenderer.drawAudioClip(gc, clip, trackColor,
                             laneY, mainHeight, getPixelsPerBeat(), getScrollXBeats(),
                             canvasWidth, canvasHeight, selectionModel,
-                            samplesPerBeat, sessionRateHz, clipAudioStates.apply(clip));
+                            paint, clipAudioStates.apply(clip));
                 }
 
                 MidiClip midiClip = track.getMidiClip();
@@ -766,73 +804,7 @@ public final class ArrangementCanvas extends Pane {
                 }
             }
 
-            drawTakeLanes(gc, track, trackColor, takeLanesTop, canvasWidth, canvasHeight);
-        }
-    }
-
-    /**
-     * Draws the take lanes of a track whose comping is active (story 328,
-     * book §5.6) under its main lane, one strip of {@link #TAKE_LANE_HEIGHT}
-     * per {@link TakeLane} in lane order: the lane's name, its clips as
-     * muted outlined bodies, and the comp-selected ranges in the one
-     * accent the clip selection already uses. The compiled comp itself is
-     * drawn with the main-lane clips above; nothing here is interactive
-     * beyond {@link #takeLaneIndexAtY(int, double)}.
-     */
-    private void drawTakeLanes(GraphicsContext gc, Track track, Color trackColor,
-                               double lanesTop, double canvasWidth, double canvasHeight) {
-        TakeComping comping = track.getTakeComping();
-        if (!comping.isActive()) {
-            return;
-        }
-        List<TakeLane> lanes = comping.getTakeLanes();
-        for (int laneIndex = 0; laneIndex < lanes.size(); laneIndex++) {
-            double laneTop = lanesTop + laneIndex * TAKE_LANE_HEIGHT;
-            if (laneTop + TAKE_LANE_HEIGHT < 0 || laneTop > canvasHeight) {
-                continue;
-            }
-            TakeLane lane = lanes.get(laneIndex);
-            gc.setFill(laneIndex % 2 == 0 ? TrackLaneRenderer.LANE_COLOR_ODD : TrackLaneRenderer.LANE_COLOR_EVEN);
-            gc.fillRect(0, laneTop, canvasWidth, TAKE_LANE_HEIGHT);
-            gc.setStroke(TrackLaneRenderer.LANE_SEPARATOR_COLOR);
-            gc.setLineWidth(1.0);
-            gc.strokeLine(0, laneTop + TAKE_LANE_HEIGHT, canvasWidth, laneTop + TAKE_LANE_HEIGHT);
-
-            double bodyTop = laneTop + TAKE_LANE_INSET;
-            double bodyHeight = TAKE_LANE_HEIGHT - 2 * TAKE_LANE_INSET;
-            for (AudioClip clip : lane.getClips()) {
-                double clipX = (clip.getStartBeat() - getScrollXBeats()) * getPixelsPerBeat();
-                double clipWidth = clip.getDurationBeats() * getPixelsPerBeat();
-                if (clipX + clipWidth < 0 || clipX > canvasWidth) {
-                    continue;
-                }
-                // Muted body: the lane does not play; the comp above does.
-                gc.setFill(trackColor.deriveColor(0, 1.0, 1.0, lane.isMuted() ? 0.12 : 0.25));
-                gc.fillRoundRect(clipX, bodyTop, clipWidth, bodyHeight,
-                        ClipOverlayRenderer.CLIP_CORNER_RADIUS, ClipOverlayRenderer.CLIP_CORNER_RADIUS);
-                gc.setStroke(ClipOverlayRenderer.CLIP_BORDER_COLOR);
-                gc.strokeRoundRect(clipX, bodyTop, clipWidth, bodyHeight,
-                        ClipOverlayRenderer.CLIP_CORNER_RADIUS, ClipOverlayRenderer.CLIP_CORNER_RADIUS);
-            }
-            // One pass over the unmodifiable view, filtered by lane: no
-            // per-lane list copy on every redraw (story 328 review).
-            for (CompRegion region : comping.getCompRegions()) {
-                if (region.takeIndex() != laneIndex) {
-                    continue;
-                }
-                double regionX = (region.startBeat() - getScrollXBeats()) * getPixelsPerBeat();
-                double regionWidth = region.durationBeats() * getPixelsPerBeat();
-                if (regionX + regionWidth < 0 || regionX > canvasWidth) {
-                    continue;
-                }
-                gc.setFill(ClipOverlayRenderer.CLIP_SELECTED_OVERLAY_COLOR);
-                gc.fillRect(regionX, bodyTop, regionWidth, bodyHeight);
-                gc.setStroke(ClipOverlayRenderer.CLIP_SELECTED_BORDER_COLOR);
-                gc.strokeRect(regionX, bodyTop, regionWidth, bodyHeight);
-            }
-            gc.setFill(ClipOverlayRenderer.CLIP_LABEL_COLOR);
-            gc.fillText(lane.isSoloed() ? lane.getName() + " (solo)" : lane.getName(),
-                    TAKE_LANE_INSET, laneTop + TAKE_LANE_HEIGHT / 2 + TAKE_LANE_INSET);
+            TakeLaneRenderer.draw(gc, track, trackColor, takeLanesTop, viewport, paint);
         }
     }
 

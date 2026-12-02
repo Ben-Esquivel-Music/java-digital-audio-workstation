@@ -66,3 +66,97 @@ The arrangement's visuals misrepresent the session — an engineer makes cut dec
 - Harness-B ledger entries deleted by this story: `ArrangementCanvas.setSamplesPerBeat/:175`, `setSessionRateHz/:185`, `WaveformDisplay.setWaveformData/:64`, `TimelineRuler.setSampleRate/:244-257`.
 - Research backing: the `research-daw` skill's DAW-architecture analysis — Audacity and Ardour both persist decimated peak summaries rather than rescanning samples; §3.2 follows that precedent.
 - Cross-refs: story 341 (prerequisite), existing 140 + 126 (completed here), existing 027 (unblocked), story 328 / existing 131 (punch arming, Book 2), story 329 (audio reload, Book 3), story 346 (op parity + guard sweep), story 347 (render economy consumes the cache), story 315 (ruler rebind, Book 1). Honest take-lane rendering hooks here serve Book 2's comping story 328.
+
+## Resolution
+
+**What the owner can now do.** Audio clips, take lanes and the Editor's Audio Waveform panel draw the audio that plays, with gain envelope and rate badge. Editor Trim and Fades act on the shown clip alone; the Pencil edits gain points; trims, slips, Glue and the track renders keep to that audio; folded automation strips take no edit.
+
+By-hand check (owner-only: every step starts the application). Build and start it as README.md gives it: `mvn clean package -DskipTests`, then `& ".\daw-app\target\daw-runtime\bin\daw.bat"`.
+1. Scissors-split a drum loop at a hit: each half shows its part. Ctrl+Alt-slip the second half a beat: its peaks follow on release; the hit heard at the split is the one drawn. Left trim: peaks start at the new edge. Tempo change: waveforms re-window; none past a source's end. A right-channel-only stereo hit shows. Fully zoomed in: flat blocks a few pixels wide, onset placeable to about a millisecond, smooth during playback.
+2. Long import: plain body (colour and name), then waveform; no "Loading…" on a playing clip. Three takes, lanes shown: each draws its own.
+3. Take recorded at 48 kHz, Audio Settings at 96 kHz: "↻ 48→96" bottom-left, clear of name and fade-in handle. Split and glue it: same pitch, same badge. Back at 48 kHz: no badge.
+4. Select an audio clip, Ctrl+3 (Editor): the panel names it, showing only its window. Back in the Arrangement (Ctrl+1), split it: first half shown; undo: whole clip. Moved to another track: still shown. MIDI clip: "Select an audio clip to show its waveform". Cursor only while the playhead is in the clip.
+5. Two clips on a track, one shown: Trim cuts 10 % off each end of it only, notification naming it; Fade In and Fade Out give it alone a 2-beat fade. Split the other clip, Ctrl+Z four times: split, fades, trim undone, nothing else moves. Remove its track: "No track or clip selected"; Trim, Fade In and Fade Out no longer shown.
+6. Pencil-click an audio clip: a point on a flat line, level unchanged. Drag the middle of three points down 12 dB: on release, quieter there. Dragged into a neighbour, a point stops a frame short. Ctrl+Z undoes one gesture. Right-click the only point: gone, level unchanged. Envelope survives save and reopen.
+7. Fold an automation lane holding a point with the strip's fold triangle: project marked modified. In the 3 px folded strip no tool's click, right-click or erase adds or removes a point; a Pointer click moves the playhead. Unfolded, Ctrl+Shift+F during a point drag: point back, no move in Edit > Undo.
+8. Imported clip's right edge dragged in, released, dragged out: stops exactly at the audio's end, may overlap the next clip. A plain edge click changes nothing, even with snap on and the edge off grid. A Ctrl+Alt-slip stops at the source end.
+9. Pencil on empty MIDI track space: no clip; status bar: "Pencil adds clips to audio tracks only. Notes on a MIDI track come from MIDI recording." Aux track: "Pencil adds clips to audio tracks only." Audio track: a clip.
+10. Glue-click the seam of a split clip, one half slipped (or a clip and its Ctrl+D copy): nothing glued, no history entry; status bar: "Glue needs two clips that continue the same audio. The second clip does not start where the first clip's audio ends." A split vocal, one half gain-dipped, sounds the same glued.
+11. Freeze track (track's right-click menu) on trimmed, split, gain-dipped clips: same sound, edges and dip; also Export as WAV from that menu, played elsewhere.
+12. Real audio device: play a dense session while opening a project with several 10-minute clips: no more dropouts than without waveforms (342-R21).
+
+**What was built.**
+- *Frame arithmetic.* New `ClipSourceFrames` (daw-core `core.audio`) mirrors the unchanged `RenderPipeline`'s frames per beat, source length and frame range, at the native rate (`SourceRateMetadata`) or the playback rate (`ArrangementCanvasFactory.Host.playbackRateHz`), tempo from `Transport.getTempo()`.
+- *Bounce and glue.* `TrackBouncer.bounce` (Freeze, render-in-place, Export as WAV) applies each clip's window and gain as playback does; `GlueClipsAction` follows 342-R13, and the Glue tool in `ClipInteractionController` refuses with a reason; `SetClipGainEnvelopeAction` can name its history entry.
+- *Peaks* (new package `com.benesquivelmusic.daw.app.ui.peaks`). `PeakPyramid`: 64-frame base, power-of-two levels of min, max and mean square across channels. `PeakCache`: weakly keyed per buffer, one bounded virtual-thread compute per buffer, one `FxDispatcher` drain; `MainController.peakCache()` shares one per window.
+- *Drawing.* `ClipWaveformRenderer.draw` takes a `PeakPyramid`, never a `float[][]`; `ClipOverlayRenderer.drawAudioClip` windows each clip through `ClipSourceFrames` and the new `ClipAudioPaint` record; new `TakeLaneRenderer` (out of `ArrangementCanvas`) draws take windows; `SourceRateMetadata.badgeLabel` formats kHz exactly.
+- *Rate and tempo feed.* `ArrangementCanvas.setSamplesPerBeat` and `setSessionRateHz` are gone; `ArrangementCanvasFactory.create` takes the `PeakCache` and sets the canvas's timebase, read at every paint and hit test; `MainController` repaints on tempo changes and Audio Settings reconfigures.
+- *Editor.* `SelectionModel.getClipFocus()` returns the new sealed `ClipFocus`; new `EditorWaveformFeed` feeds the shown clip's waveform and cursor; `EditorView` and `AudioEditorView` name the clip; `WaveformDisplay` gained a cursor; `ClipEditController`'s Editor Trim and Fade act on that clip alone; `ClipEditorFactory` passes its clip to the Workshop slot.
+- *Gain points.* New pointer-only `ClipGainEnvelopeHandler` adds, drags and deletes, one `SetClipGainEnvelopeAction` per gesture, previewed through `ArrangementCanvas.setGainEnvelopes`; `ClipGainEnvelopeRenderer.addBreakpointAt` is removed.
+- *Fold, trim, slip, Pencil.* `ArrangementCanvas.editableAutomationLane` gives no `AutomationLaneBounds` for a hidden or folded lane, and `ClipInteractionController` consumes presses in the folded strip and drops a point drag whose lane folds; `TrackStripController`'s fold triangle marks the project modified; `ClipTrimHandler` (`ClipTrimHandler.Deps`), `SlipToolHandler` and `ClipEditController`'s keyboard slip bound at `ClipSourceFrames.sourceLengthBeats` (342-R18); a trim released within 2 px commits nothing; `ClipInteractionController.handlePencilPress` applies 342-R20.
+
+**What differs from the story text.**
+- Already delivered: the ruler's rate (story 328; `ArrangementCanvasFactoryRulerRateTest`), the beat-label row's deletion, strip and lane alignment and Expand Track (story 341; `ArrangementTrackExpansionTest`, extended for a folded lane).
+- No Album Assembly previews (342-R9).
+- The badge test uses a take with rate metadata: imports are converted and carry none.
+- No raw-sample source scan: the renderer takes pyramid data by type.
+- A 64-frame base (342-R3); no invalidation: an audio edit installs a new buffer with its own pyramid.
+- No Harness-B ledger (story 345 is not built); `ArrangementViewportWiringTest` reads production bytecode instead.
+- Right-edge trim doesn't reuse the slip handler's length (it gave 0 for every imported clip); one helper serves trim, slip and keyboard slip.
+- The Pencil declines on a MIDI track; it creates no notes.
+- Added: Freeze, render-in-place and Export as WAV honour window and envelope; Glue keeps envelope and native rate and refuses a non-continuing pair; take lanes draw waveforms; the Editor follows the selection (it used to stay empty, and Trim and Fade hit every clip of a track); slip stops at the source end; a plain edge click changes nothing; the fold triangle marks the project modified.
+
+**Rulings** (studio engineer).
+- 342-R1: waveforms at the native rate with rate metadata, else the playback rate; gain points and badge at the playback rate; the transport's first tempo.
+- 342-R2: one waveform folded across channels; never a mono sum.
+- 342-R3: 64-frame base; coarsest level no wider than a pixel; flat blocks below the base.
+- 342-R4: pending or failed peaks: plain body, no word; nothing outside the source.
+- 342-R6: take lanes draw windowed waveforms through the same renderer and cache.
+- 342-R7: the Editor shows the last selected audio clip in its own window; cursor only while the playhead is inside it.
+- 342-R8: Editor Trim and fades act on the shown clip only, one undo entry each.
+- 342-R10: Pencil adds a point on the curve or drags one within 8 px; right-click or Eraser on a point deletes it.
+- 342-R11: deleting the last point restores `gainDb`; moves clamp between neighbours; abandoned drags commit nothing.
+- 342-R13: glue keeps rate metadata and gain; refuses a second clip not continuing the first's source.
+- 342-R15: badge names playback rate, bottom-left clear of trim zone and name, kHz exact.
+- 342-R16: folded strip takes no automation edit; Pointer click locates; a fold abandons a drag.
+- 342-R18: one source-length helper; right edge: the later of drag-start end and source end; a plain click changes nothing.
+- 342-R20: Pencil clips only on AUDIO, BED_CHANNEL and AUDIO_OBJECT tracks; elsewhere a status-bar reason.
+- 342-R21: one bounded compute per buffer, like `ClipRehydrator.defaultPermits()`; FX-only markers, no retry; no completion lost.
+
+**Known limits.**
+- Waveforms ignore clip gain and gain points; no per-channel view; slip drags show a rectangle ghost.
+- A window-edge pixel column can include up to one peak bucket of neighbouring audio; waveform length is the shortest channel's, playback's channel 0's.
+- No badge on clips under about 29 px tall or on take lanes; on narrow clips it can reach the right trim zone.
+- Peak computes queued for a closed project still run once, uncoordinated with audio-loading permits; an Error other than OutOfMemoryError in one leaves the plain body.
+- Album Assembly previews stay empty (342-R9; story 345).
+- Rate and tempo (342-R25): waveforms, gain points and trim bounds follow the first tempo, as playback does; with an Audio Settings rate unlike the project's, rate switches move gain points against the audio; Freeze, render-in-place and Export as WAV place windows and points at the project rate.
+- Those renders play takes at another native rate unconverted, clamp to ±1.0 and put mono clips on every output channel; stem export doesn't convert such takes.
+- Reverse, time-stretch and fades change picture or status text, not sound (342-R22): nothing plays or renders reversed, stretched or faded.
+- Strip and lane layout: strip panel blank beside sub-lanes; "Toggle Lane Fold" reports "Folded" while take lanes stay full height; Expand Track height ignores later vertical zoom.
+- A right edge re-extended over the next clip overlaps it, summed, uncrossfaded; a clip slipped past its source end jumps back on its next slip.
+- Glue treats slips under 0.001 beat as continuous, approximates curved envelope segments at the junction; a redone glue is a new merged clip, so redone edits of that clip don't come back.
+- Gain points: range [-24, +12] dB (a file's point outside draws at the edge, jumping there when first moved vertically); points added on curves reshape their halves slightly; the next comp edit replaces a comp output clip's envelope.
+- Gain-point hits: the 8 px radius reaches a neighbouring clip's edge point, deletable by Eraser or right-click; a drag cut off by the close fence stays drawn uncommitted until the next click; Pencil on an audio clip an old file saved on a MIDI track adds a point.
+- While a gain point is dragged its new level is drawn but not heard: playback changes at the release.
+- The hidden Editor redraws its cursor on playhead changes inside the shown clip; the unreachable Workshop clip-detail slot has no waveform and unhandled Trim and Fade buttons.
+
+## Verification
+
+Windows, Maven 3.10.0, JDK 27, one Maven process at a time, each run after the last change it covers:
+- Run of record, 70 classes (added or changed classes, sentinels of changed files, existing users of changed APIs):
+  - `mvn -B -o -pl daw-app -am test -DskipNativeBuild=true -Dsurefire.failIfNoSpecifiedTests=false -Dtest=ClipSourceFramesTest,GlueClipsActionTest,TrackBouncerTest,SourceRateMetadataTest,TakeCompingCompileTest,SupersededCompOutputTest,AssetRelinkerTest,ClipRehydratorTest,TrackFreezeServiceTest,TrackFreezeServiceCacheTest,RenderInPlaceServiceTest,BatchFreezeTracksActionTest,TrackFreezeControllerTest,BundleExportServiceTest,StemExporterTest,SetClipGainEnvelopeActionTest,SlipEditServiceTest,ClipInteractionControllerTest,ArrangementCanvasFactoryRulerRateTest,PeakPyramidTest,PeakCacheTest,ClipWaveformRendererTest,ClipOverlayRendererTest,ClipPlaceholderRenderingTest,ArrangementCanvasWaveformTest,ArrangementCanvasTest,RestoredTakeLanesCanvasTest,ClipGainEnvelopeRendererTest,ProjectOpenRehydratesAudioTest,FailureSpineWiringSourceTest,ArrangementTimeExtentTest,ArrangementNavigationAcceptanceTest,ArrangementNavigatorTest,ArrangementCanvasSnapshotTest,EditorWaveformFeedTest,AudioEditorViewTest,EditorViewTest,EditorViewSnapshotTest,SelectionModelTest,ToolbarAndEditorEditsAreRefusedWhileProjectActionsAreNotAllowedTest,ClipEditorFactoryTest,ViewNavigationControllerTest,PerformanceStageActivationTest,PerformanceStageDeactivationTest,CloseProjectResetsToUntitledTest,GpuCanvasWaveformMigrationTest,LiveAnalyzerIdleDisplayTest,VisualizationDockablesRegisteredTest,VisualizationInDockManifestTest,WorkshopClipDetailHostWiringTest,WorkshopClipDetailTest,MidiEditorViewTest,OpenProjectAudioWiringTest,ClipTrimHandlerTest,ClipEditControllerTest,AutomationLaneCanvasTest,ArrangementTrackExpansionTest,ArrangementEditsAreRefusedWhileProjectActionsAreNotAllowedTest,TrackStripControllerTest,RelinkAndRenderGuardWiringTest,ProjectActionGateScanTest,UndoHistoryWiringSentinelTest,ExitWiringSourceTest,SourcePinnedWiringTest,MainControllerShrinkTest,MainControllerInitializationOrderTest,HostCallbackRemovalTest,LegacyHardcodedColorAuditTest,RunLaterConsolidationTest,ArrangementViewportWiringTest`
+  - BUILD SUCCESS, 02:09 min. Tests run, failures, errors, skipped: daw-sdk 15, 0, 0, 0; daw-core 247, 0, 0, 0; daw-app 603, 0, 0, 0. Both snapshot classes passed, goldens unchanged.
+- The story changes `core.audio`, `core.export` and `sdk.audio`, on CONTRIBUTING.md's "When to run the slow classes locally" list, so the Windows-only slow classes ran, same command form with `-Dtest=ActiveProjectAliasTest,EveryOpenDoorRunsRecoveryFirstTest,AtomicFileWriterTest,OwnRetiringLockReopenTest,ProjectFileSymbolicLinkTest,ProjectRelativePersistenceContractTest,SaveAsCopiesTheProjectTest,JournalSessionRecoveryTest,TakeRecoveryAfterJvmKillContractTest,TakeRecoveryTest,AsioFormatChangeShimTest`.
+  - BUILD SUCCESS, 01:10 min. Tests run, failures, errors, skipped: daw-sdk 21, 0, 0, 2; daw-core 176, 0, 0, 10; daw-app 39, 0, 0, 0.
+  - Skipped by the classes themselves: `AsioFormatChangeShimTest` 2 (no `asioshim.dll` on the library path and no asioshim registered on this host; not forced); `AtomicFileWriterTest` 7, `JournalSessionRecoveryTest` 1 and `SaveAsCopiesTheProjectTest` 1 (need POSIX permissions); `ProjectRelativePersistenceContractTest` 1 (disabled on Windows).
+- `ClipOverlayRendererTest.java` and `ClipWaveformRendererTest.java` were converted to CRLF, with no other change, before the run of record.
+- No story test branches on the operating system: no WSL run needed.
+- New test classes (surefire times in the run of record): `ArrangementCanvasWaveformTest` 0.425 s, tagged slow because it took 1.707 s in one targeted run; `ClipSourceFramesTest` 0.232 s, `EditorWaveformFeedTest` 0.121 s, `PeakCacheTest` 0.008 s, `PeakPyramidTest` 0.008 s, none at 1.5 s.
+- Deleted assertions: `ClipGainEnvelopeRendererTest`'s two `addBreakpointAt` tests (the clicked-dB add that 342-R10 replaces; the helper is gone). `ClipWaveformRendererTest`'s four smoke tests of the old `float[][]` API became three pixel tests of the pyramid API. Other changed tests only adapt to the new signatures or to 342-R8.
+
+Not verified: no by-hand step was run (owner-only), and no run used a real audio device. The ordering after Remove Track (the panel empties when the queued track-list update arrives) was traced in the code, not tested through the production supplier.
+
+Left for the owner:
+- The commit (one commit) and the push.
+- The CI run on the PR: the full suite runs there, not locally.
+- The by-hand checks of the Resolution, including step 12 on a real audio device.

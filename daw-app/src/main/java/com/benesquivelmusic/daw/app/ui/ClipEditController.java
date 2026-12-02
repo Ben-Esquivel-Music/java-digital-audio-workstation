@@ -2,6 +2,7 @@ package com.benesquivelmusic.daw.app.ui;
 
 import com.benesquivelmusic.daw.app.ui.icons.DawIcon;
 import com.benesquivelmusic.daw.core.audio.AudioClip;
+import com.benesquivelmusic.daw.core.audio.ClipSourceFrames;
 import com.benesquivelmusic.daw.core.audio.CutClipsAction;
 import com.benesquivelmusic.daw.core.audio.DuplicateClipsAction;
 import com.benesquivelmusic.daw.core.audio.NudgeClipsAction;
@@ -30,6 +31,7 @@ import java.util.Objects;
 import java.util.OptionalDouble;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.DoubleSupplier;
 import java.util.function.Supplier;
 
@@ -87,6 +89,8 @@ final class ClipEditController {
      *                               every clip edit this controller makes is
      *                               refused, changing nothing (PR #989 review
      *                               5711460812)
+     * @param playbackRateHz         the rate playback runs at (keyboard slip's
+     *                               source length)
      */
     record Deps(Supplier<com.benesquivelmusic.daw.core.project.DawProject> project,
                 Supplier<UndoManager> undoManager,
@@ -102,10 +106,12 @@ final class ClipEditController {
                 Supplier<RippleMode> rippleMode,
                 DoubleSupplier gridStepBeats,
                 Runnable undoLastAction,
-                BooleanSupplier projectActionsAllowed) {
+                BooleanSupplier projectActionsAllowed,
+                DoubleSupplier playbackRateHz) {
         Deps {
             Objects.requireNonNull(undoLastAction, "undoLastAction must not be null");
             Objects.requireNonNull(projectActionsAllowed, "projectActionsAllowed must not be null");
+            Objects.requireNonNull(playbackRateHz, "playbackRateHz must not be null");
         }
     }
 
@@ -255,7 +261,8 @@ final class ClipEditController {
             AudioClip clip = entry.clip();
             // Slip convention: +beatDelta slides CONTENT right on the timeline
             // which means DECREASING the source offset.
-            double sourceLengthBeats = sourceLengthBeatsFor(clip);
+            double sourceLengthBeats = ClipSourceFrames.sourceLengthBeats(clip,
+                    deps.playbackRateHz().getAsDouble(), deps.project().get().getTransport().getTempo());
             SlipEditService.SlipResult result = SlipEditService.buildAudioSlip(
                     entry.sourceTrack(), clip, -beatDelta, sourceLengthBeats);
             if (result.hasAction()) {
@@ -288,25 +295,6 @@ final class ClipEditController {
         deps.refreshArrangementCanvas().run();
         deps.syncMenuState().run();
         deps.markProjectDirty().run();
-    }
-
-    /**
-     * Computes the audio clip's total source length in beats from its native
-     * rate metadata and the project tempo. Returns {@code 0.0} when the
-     * length is unknown so {@link SlipEditService} treats the upper bound
-     * as unbounded.
-     */
-    private double sourceLengthBeatsFor(AudioClip clip) {
-        double bpm = deps.project().get().getTransport().getTempo();
-        if (bpm <= 0) {
-            return 0.0;
-        }
-        SourceRateMetadata meta = clip.getSourceRateMetadata();
-        if (meta != null && meta.framesPerChannel() > 0 && meta.nativeRateHz() > 0) {
-            double seconds = (double) meta.framesPerChannel() / meta.nativeRateHz();
-            return seconds * (bpm / 60.0);
-        }
-        return 0.0;
     }
 
     /**
@@ -571,123 +559,65 @@ final class ClipEditController {
 
     // ── Editor audio handle actions ─────────────────────────────────────────
 
+    private static final double EDITOR_FADE_BEATS = 2.0;
+
     void onEditorTrim() {
         if (!deps.projectActionsAllowed().getAsBoolean()) {
             return;
         }
-        EditorView editorView = deps.editorView().get();
-        Track track = editorView.getSelectedTrack();
-        if (track == null || track.getClips().isEmpty()) {
-            return;
-        }
-        List<AudioClip> clips = track.getClips();
-        deps.undoManager().get().execute(new UndoableAction() {
-            private final List<double[]> savedState = new ArrayList<>();
-            {
-                for (AudioClip clip : clips) {
-                    savedState.add(new double[]{
-                            clip.getStartBeat(), clip.getDurationBeats(),
-                            clip.getSourceOffsetBeats()});
-                }
-            }
-            @Override public String description() { return "Trim: " + track.getName(); }
-            @Override public void execute() {
-                for (AudioClip clip : clips) {
-                    double trimAmount = clip.getDurationBeats() * 0.1;
-                    if (trimAmount > 0 && clip.getDurationBeats() > trimAmount * 2) {
-                        clip.trimTo(clip.getStartBeat() + trimAmount,
-                                clip.getEndBeat() - trimAmount);
-                    }
-                }
-            }
-            @Override public void undo() {
-                for (int i = 0; i < clips.size(); i++) {
-                    AudioClip clip = clips.get(i);
-                    double[] saved = savedState.get(i);
-                    clip.setStartBeat(saved[0]);
-                    clip.setDurationBeats(saved[1]);
-                    clip.setSourceOffsetBeats(saved[2]);
-                }
+        editShownClip("Trim", "Trimmed", clip -> {
+            double trimAmount = clip.getDurationBeats() * 0.1;
+            if (trimAmount > 0 && clip.getDurationBeats() > trimAmount * 2) {
+                clip.trimTo(clip.getStartBeat() + trimAmount, clip.getEndBeat() - trimAmount);
             }
         });
-        deps.syncMenuState().run();
-        editorView.getWaveformDisplay().refresh();
-        deps.showNotificationWithUndo().show(NotificationLevel.SUCCESS,
-                "Trimmed: " + track.getName(), deps.undoLastAction());
-        deps.markProjectDirty().run();
     }
 
     void onEditorFadeIn() {
         if (!deps.projectActionsAllowed().getAsBoolean()) {
             return;
         }
-        EditorView editorView = deps.editorView().get();
-        Track track = editorView.getSelectedTrack();
-        if (track == null || track.getClips().isEmpty()) {
-            return;
-        }
-        List<AudioClip> clips = track.getClips();
-        double defaultFadeBeats = 2.0;
-        deps.undoManager().get().execute(new UndoableAction() {
-            private final List<double[]> savedFades = new ArrayList<>();
-            {
-                for (AudioClip clip : clips) {
-                    savedFades.add(new double[]{clip.getFadeInBeats()});
-                }
-            }
-            @Override public String description() { return "Fade In: " + track.getName(); }
-            @Override public void execute() {
-                for (AudioClip clip : clips) {
-                    clip.setFadeInBeats(defaultFadeBeats);
-                }
-            }
-            @Override public void undo() {
-                for (int i = 0; i < clips.size(); i++) {
-                    clips.get(i).setFadeInBeats(savedFades.get(i)[0]);
-                }
-            }
-        });
-        deps.syncMenuState().run();
-        editorView.getWaveformDisplay().refresh();
-        deps.showNotificationWithUndo().show(NotificationLevel.SUCCESS,
-                "Fade in applied: " + track.getName(), deps.undoLastAction());
-        deps.markProjectDirty().run();
+        editShownClip("Fade In", "Fade in applied", clip -> clip.setFadeInBeats(EDITOR_FADE_BEATS));
     }
 
     void onEditorFadeOut() {
         if (!deps.projectActionsAllowed().getAsBoolean()) {
             return;
         }
+        editShownClip("Fade Out", "Fade out applied", clip -> clip.setFadeOutBeats(EDITOR_FADE_BEATS));
+    }
+
+    /**
+     * One undoable edit of the clip the Editor's Audio Waveform panel shows,
+     * and of no other clip (342-R8). Undo puts back that clip, by identity,
+     * so a split or a delete elsewhere since the edit restores nothing else.
+     */
+    private void editShownClip(String verb, String done, Consumer<AudioClip> edit) {
         EditorView editorView = deps.editorView().get();
-        Track track = editorView.getSelectedTrack();
-        if (track == null || track.getClips().isEmpty()) {
+        AudioClip clip = editorView != null ? editorView.getShownAudioClip() : null;
+        if (clip == null) {
             return;
         }
-        List<AudioClip> clips = track.getClips();
-        double defaultFadeBeats = 2.0;
+        double start = clip.getStartBeat();
+        double duration = clip.getDurationBeats();
+        double sourceOffset = clip.getSourceOffsetBeats();
+        double fadeIn = clip.getFadeInBeats();
+        double fadeOut = clip.getFadeOutBeats();
         deps.undoManager().get().execute(new UndoableAction() {
-            private final List<double[]> savedFades = new ArrayList<>();
-            {
-                for (AudioClip clip : clips) {
-                    savedFades.add(new double[]{clip.getFadeOutBeats()});
-                }
-            }
-            @Override public String description() { return "Fade Out: " + track.getName(); }
-            @Override public void execute() {
-                for (AudioClip clip : clips) {
-                    clip.setFadeOutBeats(defaultFadeBeats);
-                }
-            }
+            @Override public String description() { return verb + ": " + clip.getName(); }
+            @Override public void execute() { edit.accept(clip); }
             @Override public void undo() {
-                for (int i = 0; i < clips.size(); i++) {
-                    clips.get(i).setFadeOutBeats(savedFades.get(i)[0]);
-                }
+                clip.setStartBeat(start);
+                clip.setDurationBeats(duration);
+                clip.setSourceOffsetBeats(sourceOffset);
+                clip.setFadeInBeats(fadeIn);
+                clip.setFadeOutBeats(fadeOut);
             }
         });
         deps.syncMenuState().run();
-        editorView.getWaveformDisplay().refresh();
+        deps.refreshArrangementCanvas().run();
         deps.showNotificationWithUndo().show(NotificationLevel.SUCCESS,
-                "Fade out applied: " + track.getName(), deps.undoLastAction());
+                done + ": " + clip.getName(), deps.undoLastAction());
         deps.markProjectDirty().run();
     }
 

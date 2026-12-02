@@ -85,6 +85,14 @@ class SourceRateMetadataTest {
     }
 
     @Test
+    void badgeLabelNamesEveryRateExactlyWithoutTrailingZeros() {
+        assertThat(SourceRateMetadata.of(11_025, 2).badgeLabel(96_000)).isEqualTo("↻ 11.025→96");
+        assertThat(SourceRateMetadata.of(22_050, 2).badgeLabel(48_000)).isEqualTo("↻ 22.05→48");
+        assertThat(SourceRateMetadata.of(44_100, 2).badgeLabel(96_000)).isEqualTo("↻ 44.1→96");
+        assertThat(SourceRateMetadata.of(96_000, 2).badgeLabel(11_025)).isEqualTo("↻ 96→11.025");
+    }
+
+    @Test
     void durationSecondsComputesFromFrames() {
         SourceRateMetadata m = new SourceRateMetadata(48_000, 2, 96_000);
         assertThat(m.durationSeconds()).isEqualTo(2.0);

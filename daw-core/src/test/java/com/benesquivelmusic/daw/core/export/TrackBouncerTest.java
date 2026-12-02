@@ -3,7 +3,12 @@ package com.benesquivelmusic.daw.core.export;
 import com.benesquivelmusic.daw.core.audio.AudioClip;
 import com.benesquivelmusic.daw.core.track.Track;
 import com.benesquivelmusic.daw.core.track.TrackType;
+import com.benesquivelmusic.daw.sdk.audio.ClipGainEnvelope;
+import com.benesquivelmusic.daw.sdk.audio.CurveShape;
 import org.junit.jupiter.api.Test;
+
+import java.util.Arrays;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -192,6 +197,55 @@ class TrackBouncerTest {
 
         assertThat(result).isNotNull();
         assertThat(result[0][0]).isCloseTo(0.5f, offset(0.001f));
+    }
+
+    @Test
+    void aTrimmedClipBouncesOnlyItsSourceWindowAtItsPosition() {
+        int framesPerBeat = TrackBouncer.beatsToFrames(1.0, SAMPLE_RATE, TEMPO);
+        float[][] data = new float[1][3 * framesPerBeat];
+        for (int beat = 0; beat < 3; beat++) {
+            Arrays.fill(data[0], beat * framesPerBeat, (beat + 1) * framesPerBeat, 0.1f * (beat + 1));
+        }
+        AudioClip clip = new AudioClip("trimmed", 2.0, 1.0, null);
+        clip.setSourceOffsetBeats(1.0);
+        clip.setAudioData(data);
+        Track track = new Track("Audio 1", TrackType.AUDIO);
+        track.addClip(clip);
+
+        float[][] result = TrackBouncer.bounce(track, SAMPLE_RATE, TEMPO, 1);
+
+        assertThat(result[0]).hasSize(3 * framesPerBeat);
+        for (int frame = 0; frame < 2 * framesPerBeat; frame += 101) {
+            assertThat(result[0][frame]).as("silence before the clip, frame %d", frame).isZero();
+        }
+        for (int frame = 2 * framesPerBeat; frame < 3 * framesPerBeat; frame += 101) {
+            assertThat(result[0][frame]).as("the second source beat, frame %d", frame).isCloseTo(0.2f, offset(1e-6f));
+        }
+    }
+
+    @Test
+    void aClipWithAGainEnvelopeBouncesWithTheEnvelopeInPlaceOfItsGain() {
+        int framesPerBeat = TrackBouncer.beatsToFrames(1.0, SAMPLE_RATE, TEMPO);
+        float[][] data = new float[1][2 * framesPerBeat];
+        Arrays.fill(data[0], 0.5f);
+        ClipGainEnvelope ride = new ClipGainEnvelope(List.of(
+                new ClipGainEnvelope.BreakpointDb(0L, 0.0, CurveShape.LINEAR),
+                new ClipGainEnvelope.BreakpointDb(framesPerBeat, -12.0, CurveShape.LINEAR)));
+        AudioClip clip = new AudioClip("ride", 0.0, 1.0, null);
+        clip.setSourceOffsetBeats(0.5);
+        clip.setGainDb(-6.0);
+        clip.setGainEnvelope(ride);
+        clip.setAudioData(data);
+        Track track = new Track("Audio 1", TrackType.AUDIO);
+        track.addClip(clip);
+
+        float[][] result = TrackBouncer.bounce(track, SAMPLE_RATE, TEMPO, 1);
+
+        int sourceStart = framesPerBeat / 2;
+        for (int frame = 0; frame < framesPerBeat; frame += 97) {
+            double expected = 0.5 * ride.linearAtFrame(sourceStart + frame);
+            assertThat((double) result[0][frame]).as("frame %d", frame).isCloseTo(expected, offset(1e-5));
+        }
     }
 
     @Test

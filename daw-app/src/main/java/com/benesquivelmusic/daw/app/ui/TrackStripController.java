@@ -686,6 +686,7 @@ final class TrackStripController {
             }
             if (arrangementCanvas != null) {
                 arrangementCanvas.toggleAutomationFold(track);
+                markDirty.run();
                 // No need to update the glyph here — the canvas's fold
                 // listener fires `refreshFoldGlyph` for us, which keeps a
                 // single source of truth for the icon.

@@ -1,6 +1,7 @@
 package com.benesquivelmusic.daw.app.ui;
 
 import com.benesquivelmusic.daw.core.audio.AudioClip;
+import com.benesquivelmusic.daw.core.audio.ClipSourceFrames;
 import com.benesquivelmusic.daw.core.audio.FadeCurveType;
 import com.benesquivelmusic.daw.core.midi.MidiClip;
 import com.benesquivelmusic.daw.core.track.Track;
@@ -66,51 +67,18 @@ final class ClipOverlayRenderer {
     }
 
     /**
-     * Draws the full audio clip — body, border, selection highlight,
-     * fade overlays, waveform, fade handles and name label — at the
-     * clip's position in the arrangement lane.
-     */
-    static void drawAudioClip(GraphicsContext gc, AudioClip clip, Color trackColor,
-                              double laneY, double trackHeight,
-                              double pixelsPerBeat, double scrollXBeats,
-                              double canvasWidth, double canvasHeight,
-                              SelectionModel selectionModel) {
-        drawAudioClip(gc, clip, trackColor, laneY, trackHeight,
-                pixelsPerBeat, scrollXBeats, canvasWidth, canvasHeight,
-                selectionModel, 0.0);
-    }
-
-    /**
-     * Renders the audio clip and overlays a "↻ &lt;native&gt;→&lt;session&gt;"
-     * badge in the upper-left when the clip's
-     * {@link SourceRateMetadata#nativeRateHz()} differs from the active
-     * session rate. Story 126 — surfaces the JIT SRC happening at the
-     * bus boundary so the user knows their 44.1 kHz import is being
-     * resampled into a 48 kHz session.
+     * Draws the full audio clip — body, border, selection highlight, fade
+     * overlays, the waveform of its source window, its gain envelope, fade
+     * handles, name label and the SRC badge — at the clip's position in the
+     * arrangement lane.
      *
-     * @param sessionRateHz active session sample rate in Hz; pass
-     *                      {@code 0} to skip the badge entirely
-     */
-    static void drawAudioClip(GraphicsContext gc, AudioClip clip, Color trackColor,
-                              double laneY, double trackHeight,
-                              double pixelsPerBeat, double scrollXBeats,
-                              double canvasWidth, double canvasHeight,
-                              SelectionModel selectionModel,
-                              double samplesPerBeat,
-                              int sessionRateHz) {
-        drawAudioClip(gc, clip, trackColor, laneY, trackHeight,
-                pixelsPerBeat, scrollXBeats, canvasWidth, canvasHeight,
-                selectionModel, samplesPerBeat, sessionRateHz, ClipAudioState.unmanaged(clip));
-    }
-
-    /**
-     * Renders the audio clip as {@link #drawAudioClip(GraphicsContext,
-     * AudioClip, Color, double, double, double, double, double, double,
-     * SelectionModel, double, int)} does, with the body {@code state} asks
-     * for (story 329, decision D18): the waveform once the clip has audio,
-     * otherwise the {@code Loading…} or {@code Offline} placeholder — never
-     * an empty body for a clip that reads from a file.
+     * <p>The body is the one {@code state} asks for (story 329, decision
+     * D18): the waveform once the clip has audio, otherwise the
+     * {@code Loading…} or {@code Offline} placeholder — never an empty body
+     * for a clip that reads from a file. A clip with audio whose peaks are
+     * still pending shows the plain body, with no word (342-R4).</p>
      *
+     * @param paint the peaks, playback rate and tempo of this paint
      * @param state what the clip's body shows ({@link OpenProjectAudio#stateOf})
      */
     static void drawAudioClip(GraphicsContext gc, AudioClip clip, Color trackColor,
@@ -118,17 +86,17 @@ final class ClipOverlayRenderer {
                               double pixelsPerBeat, double scrollXBeats,
                               double canvasWidth, double canvasHeight,
                               SelectionModel selectionModel,
-                              double samplesPerBeat,
-                              int sessionRateHz,
+                              ClipAudioPaint paint,
                               ClipAudioState state) {
         drawAudioClipBody(gc, clip, trackColor, laneY, trackHeight,
                 pixelsPerBeat, scrollXBeats, canvasWidth, canvasHeight,
-                selectionModel, samplesPerBeat, state);
-        if (sessionRateHz <= 0) {
+                selectionModel, paint, state);
+        int playbackRateHz = (int) Math.round(paint.playbackRateHz());
+        if (playbackRateHz <= 0) {
             return;
         }
         SourceRateMetadata meta = clip.getSourceRateMetadata();
-        if (meta == null || !meta.requiresConversion(sessionRateHz)) {
+        if (meta == null || !meta.requiresConversion(playbackRateHz)) {
             return;
         }
         double clipX = (clip.getStartBeat() - scrollXBeats) * pixelsPerBeat;
@@ -138,28 +106,29 @@ final class ClipOverlayRenderer {
         }
         double clipY = laneY + CLIP_INSET;
         double clipHeight = trackHeight - 2 * CLIP_INSET;
-        drawSrcMismatchBadge(gc, meta.badgeLabel(sessionRateHz),
+        drawSrcMismatchBadge(gc, meta.badgeLabel(playbackRateHz),
                 clipX, clipY, clipWidth, clipHeight);
     }
 
     /**
-     * Extended entry point that additionally renders the clip's per-clip
-     * gain envelope (if present) on top of the waveform. Pass
-     * {@code samplesPerBeat <= 0} to skip the envelope overlay.
-     *
-     * @param samplesPerBeat session sample rate divided by beats-per-second
-     *                       (sample rate &times; 60 / tempo); used to
-     *                       convert breakpoint frame offsets to pixels
+     * Draws the waveform of {@code clip}'s source window {@code
+     * [sourceOffsetBeats, sourceOffsetBeats + durationBeats)}, read at the
+     * frames per beat playback reads it at (342-R1), inside the given body.
+     * Draws nothing while its peaks are pending or after they failed, or
+     * when the rate or tempo is unknown.
      */
-    static void drawAudioClip(GraphicsContext gc, AudioClip clip, Color trackColor,
-                              double laneY, double trackHeight,
-                              double pixelsPerBeat, double scrollXBeats,
-                              double canvasWidth, double canvasHeight,
-                              SelectionModel selectionModel,
-                              double samplesPerBeat) {
-        drawAudioClipBody(gc, clip, trackColor, laneY, trackHeight,
-                pixelsPerBeat, scrollXBeats, canvasWidth, canvasHeight,
-                selectionModel, samplesPerBeat, ClipAudioState.unmanaged(clip));
+    static void drawWaveformWindow(GraphicsContext gc, AudioClip clip, ClipAudioPaint paint,
+                                   double clipX, double clipY, double clipWidth, double clipHeight,
+                                   double pixelsPerBeat, double canvasWidth) {
+        float[][] audio = clip.getAudioData();
+        double rawFramesPerBeat = ClipSourceFrames.rawFramesPerBeat(clip, paint.playbackRateHz(), paint.tempoBpm());
+        if (audio == null || !(rawFramesPerBeat > 0.0) || !(pixelsPerBeat > 0.0)) {
+            return;
+        }
+        double firstFrame = ClipSourceFrames.rawFrameRange(clip, paint.playbackRateHz(), paint.tempoBpm()).first();
+        paint.peaks().apply(audio).ifPresent(pyramid -> ClipWaveformRenderer.draw(gc, pyramid,
+                firstFrame, rawFramesPerBeat / pixelsPerBeat,
+                clipX, clipY, clipWidth, clipHeight, canvasWidth));
     }
 
     /**
@@ -197,7 +166,7 @@ final class ClipOverlayRenderer {
                                           double pixelsPerBeat, double scrollXBeats,
                                           double canvasWidth, double canvasHeight,
                                           SelectionModel selectionModel,
-                                          double samplesPerBeat,
+                                          ClipAudioPaint paint,
                                           ClipAudioState state) {
         double clipX = (clip.getStartBeat() - scrollXBeats) * pixelsPerBeat;
         double clipWidth = clip.getDurationBeats() * pixelsPerBeat;
@@ -233,17 +202,18 @@ final class ClipOverlayRenderer {
         }
 
         switch (bodyFor(clip, state)) {
-            case WAVEFORM -> ClipWaveformRenderer.draw(gc, clip.getAudioData(),
-                    clipX, clipY, clipWidth, clipHeight, canvasWidth);
+            case WAVEFORM -> drawWaveformWindow(gc, clip, paint,
+                    clipX, clipY, clipWidth, clipHeight, pixelsPerBeat, canvasWidth);
             case LOADING_PLACEHOLDER -> drawLoadingPlaceholder(gc, clipX, clipY, clipWidth, clipHeight, canvasWidth);
             case OFFLINE_PLACEHOLDER -> drawOfflinePlaceholder(gc, clipX, clipY, clipWidth, clipHeight, canvasWidth);
         }
 
-        if (samplesPerBeat > 0.0) {
-            clip.gainEnvelope().ifPresent(env ->
+        double envelopeFramesPerBeat = paint.envelopeFramesPerBeat();
+        if (envelopeFramesPerBeat > 0.0) {
+            paint.gainEnvelopes().apply(clip).ifPresent(env ->
                     ClipGainEnvelopeRenderer.draw(gc, env,
                             clipX, clipY, clipWidth, clipHeight,
-                            pixelsPerBeat, scrollXBeats, samplesPerBeat,
+                            pixelsPerBeat, scrollXBeats, envelopeFramesPerBeat,
                             clip.getStartBeat(), clip.getSourceOffsetBeats()));
         }
 
@@ -672,13 +642,21 @@ final class ClipOverlayRenderer {
     }
 
     /**
-     * Renders the "↻ &lt;native&gt;→&lt;session&gt;" SRC mismatch badge
-     * in the clip's upper-left corner. Story 126.
+     * Renders the "↻ &lt;native&gt;→&lt;playback&gt;" SRC badge at the
+     * clip's bottom-left, inset past the trim zone, so the clip name and the
+     * fade-in handle stay uncovered (342-R15). A clip too short to hold both
+     * the name and the badge shows no badge. Story 126.
      */
     private static void drawSrcMismatchBadge(GraphicsContext gc, String label,
                                              double clipX, double clipY,
                                              double clipWidth, double clipHeight) {
-        if (label == null || label.isEmpty() || clipWidth < 32 || clipHeight < 12) {
+        double pillH = 12.0;
+        double inset = 2.0;
+        double pillX = clipX + ClipTrimHandler.EDGE_THRESHOLD_PIXELS + inset;
+        double pillY = clipY + clipHeight - pillH - inset;
+        double nameDescent = 3.0;
+        boolean clearOfName = pillY >= clipY + CLIP_LABEL_BASELINE + nameDescent;
+        if (label == null || label.isEmpty() || clipWidth < 32 || !clearOfName) {
             return;
         }
         gc.save();
@@ -691,10 +669,7 @@ final class ClipOverlayRenderer {
         gc.setFont(CLIP_LABEL_FONT);
         double textWidth = label.length() * 6.0; // CLIP_LABEL_FONT averages ~6px/char
         double padX = 4.0;
-        double pillW = Math.min(textWidth + padX * 2, clipWidth - 4.0);
-        double pillH = 12.0;
-        double pillX = clipX + 2.0;
-        double pillY = clipY + 2.0;
+        double pillW = Math.min(textWidth + padX * 2, clipX + clipWidth - pillX - inset);
         gc.setFill(bg);
         gc.fillRoundRect(pillX, pillY, pillW, pillH, 4.0, 4.0);
         gc.setFill(Color.web("#1a1a1a", 0.95));

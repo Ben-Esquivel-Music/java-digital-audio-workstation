@@ -13,6 +13,7 @@ import java.util.function.DoubleToIntFunction;
 import java.util.function.IntSupplier;
 import java.util.function.IntToDoubleFunction;
 import java.util.function.Supplier;
+import java.util.function.ToDoubleFunction;
 import java.util.logging.Logger;
 
 /**
@@ -68,6 +69,8 @@ final class ClipTrimHandler {
      * @param laneYForTrack  resolves the Y pixel offset of a track's main lane
      *                       (take- and automation-lane aware on the production
      *                       path)
+     * @param sourceLengthBeats the length of a clip's source in beats as
+     *                       playback reads it, {@code 0} when unknown
      */
     record Deps(DoubleSupplier pixelsPerBeat,
                 DoubleSupplier scrollXBeats,
@@ -79,7 +82,8 @@ final class ClipTrimHandler {
                 IntSupplier beatsPerBar,
                 Runnable refreshCanvas,
                 DoubleToIntFunction trackIndexAtY,
-                IntToDoubleFunction laneYForTrack) {
+                IntToDoubleFunction laneYForTrack,
+                ToDoubleFunction<AudioClip> sourceLengthBeats) {
     }
 
     private final Deps deps;
@@ -92,6 +96,9 @@ final class ClipTrimHandler {
     private double originalStartBeat;
     private double originalDurationBeats;
     private double originalSourceOffsetBeats;
+    private double pressX;
+    // Snapshotted so audio attached mid-drag (rehydration, relink) cannot move the bound.
+    private double sourceLengthBeats;
 
     // ── Preview state ────────────────────────────────────────────────────────
 
@@ -160,8 +167,9 @@ final class ClipTrimHandler {
      * @param track the track that owns the clip
      * @param clip  the clip being trimmed
      * @param edge  the edge to drag
+     * @param pressX the press X coordinate in canvas pixels
      */
-    void beginTrim(Track track, AudioClip clip, TrimEdge edge) {
+    void beginTrim(Track track, AudioClip clip, TrimEdge edge, double pressX) {
         Objects.requireNonNull(track, "track must not be null");
         Objects.requireNonNull(clip, "clip must not be null");
         Objects.requireNonNull(edge, "edge must not be null");
@@ -171,6 +179,8 @@ final class ClipTrimHandler {
         this.originalStartBeat = clip.getStartBeat();
         this.originalDurationBeats = clip.getDurationBeats();
         this.originalSourceOffsetBeats = clip.getSourceOffsetBeats();
+        this.pressX = pressX;
+        this.sourceLengthBeats = deps.sourceLengthBeats().applyAsDouble(clip);
         LOG.fine(() -> "Begin trim: " + edge + " edge of '" + clip.getName() + "'");
     }
 
@@ -185,11 +195,14 @@ final class ClipTrimHandler {
         if (trimClip == null) {
             return;
         }
-        double beat = SnapQuantizer.snapIfEnabled(beatAt(x), deps.snapEnabled().getAsBoolean(),
-                deps.gridResolution().get(), deps.beatsPerBar().getAsInt());
-
-        // Apply the trim, which may clamp the requested beat to valid bounds.
-        applyTrim(beat);
+        if (isClickAtPress(x)) {
+            restoreOriginal();
+        } else {
+            double beat = SnapQuantizer.snapIfEnabled(beatAt(x), deps.snapEnabled().getAsBoolean(),
+                    deps.gridResolution().get(), deps.beatsPerBar().getAsInt());
+            // Apply the trim, which may clamp the requested beat to valid bounds.
+            applyTrim(beat);
+        }
 
         // Update preview state based on the effective edge position after clamping
         double effectiveBeat;
@@ -214,13 +227,17 @@ final class ClipTrimHandler {
             return;
         }
 
+        // Reset to original state before executing the undoable action
+        restoreOriginal();
+        if (isClickAtPress(x)) {
+            // A click on an edge must not move it, even when snap would put it on another grid line (342-R18).
+            clearState();
+            deps.refreshCanvas().run();
+            return;
+        }
+
         double beat = SnapQuantizer.snapIfEnabled(beatAt(x), deps.snapEnabled().getAsBoolean(),
                 deps.gridResolution().get(), deps.beatsPerBar().getAsInt());
-
-        // Reset to original state before executing the undoable action
-        trimClip.setStartBeat(originalStartBeat);
-        trimClip.setDurationBeats(originalDurationBeats);
-        trimClip.setSourceOffsetBeats(originalSourceOffsetBeats);
 
         // Compute the final trim values
         double newStartBeat;
@@ -300,6 +317,16 @@ final class ClipTrimHandler {
 
     // ── Private helpers ──────────────────────────────────────────────────────
 
+    private boolean isClickAtPress(double x) {
+        return Math.abs(x - pressX) <= ClipInteractionController.CLICK_SLOP_PX;
+    }
+
+    private void restoreOriginal() {
+        trimClip.setStartBeat(originalStartBeat);
+        trimClip.setDurationBeats(originalDurationBeats);
+        trimClip.setSourceOffsetBeats(originalSourceOffsetBeats);
+    }
+
     private void applyTrim(double beat) {
         if (trimEdge == TrimEdge.LEFT) {
             double clampedBeat = clampLeftEdge(beat);
@@ -332,24 +359,18 @@ final class ClipTrimHandler {
 
     /**
      * Clamps a right-edge position so the clip cannot be trimmed shorter
-     * than {@link #MIN_CLIP_DURATION_BEATS} and cannot extend beyond the
-     * clip's duration at the start of this drag.
-     *
-     * <p><b>Limitation:</b> The maximum right-edge position is capped at the
-     * clip's end beat when {@link #beginTrim} was called. If the clip was
-     * previously trimmed shorter, this method does not allow re-extending
-     * the right edge back to the original source length because
-     * {@link AudioClip} does not expose the total source length. A future
-     * enhancement could persist source length on the clip model to enable
-     * right-edge re-extension.</p>
+     * than {@link #MIN_CLIP_DURATION_BEATS} and cannot extend past where its
+     * source runs out. A clip already longer than its source keeps its end
+     * as the bound, so a plain click changes nothing; a clip whose source
+     * length is unknown cannot extend past its end at the start of this drag
+     * (342-R18).
      */
     private double clampRightEdge(double beat) {
-        // Cannot be shorter than minimum duration
         double minBeat = originalStartBeat + MIN_CLIP_DURATION_BEATS;
-        // Cannot extend beyond where the original end was (the source boundary).
-        // The original end is the maximum right-edge position since trimTo
-        // only allows shrinking.
-        double maxBeat = originalStartBeat + originalDurationBeats;
+        double dragStartEnd = originalStartBeat + originalDurationBeats;
+        double maxBeat = sourceLengthBeats > 0.0
+                ? Math.max(dragStartEnd, originalStartBeat + sourceLengthBeats - originalSourceOffsetBeats)
+                : dragStartEnd;
         return Math.max(minBeat, Math.min(beat, maxBeat));
     }
 

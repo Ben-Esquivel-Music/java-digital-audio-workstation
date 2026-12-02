@@ -3,6 +3,10 @@ package com.benesquivelmusic.daw.core.audio;
 import com.benesquivelmusic.daw.core.track.Track;
 import com.benesquivelmusic.daw.core.track.TrackType;
 import com.benesquivelmusic.daw.core.undo.UndoManager;
+import com.benesquivelmusic.daw.sdk.audio.ClipGainEnvelope;
+import com.benesquivelmusic.daw.sdk.audio.ClipGainEnvelope.BreakpointDb;
+import com.benesquivelmusic.daw.sdk.audio.CurveShape;
+import com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -11,8 +15,14 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
 
 class GlueClipsActionTest {
+
+    private static final double RATE = 48_000.0;
+    private static final double TEMPO = 120.0;
+    /** Envelope frames per beat at {@link #RATE} and {@link #TEMPO}. */
+    private static final long FRAMES_PER_BEAT = 24_000L;
 
     private UndoManager undoManager;
     private Track track;
@@ -27,10 +37,11 @@ class GlueClipsActionTest {
     void shouldGlueAdjacentClipsIntoOne() {
         AudioClip first = new AudioClip("Part A", 0.0, 4.0, "/audio/a.wav");
         AudioClip second = new AudioClip("Part B", 4.0, 4.0, "/audio/a.wav");
+        second.setSourceOffsetBeats(4.0);
         track.addClip(first);
         track.addClip(second);
 
-        GlueClipsAction action = new GlueClipsAction(track, first, second);
+        GlueClipsAction action = new GlueClipsAction(track, first, second, RATE, TEMPO);
         undoManager.execute(action);
 
         assertThat(track.getClips()).hasSize(1);
@@ -52,7 +63,7 @@ class GlueClipsActionTest {
         track.addClip(first);
         track.addClip(second);
 
-        GlueClipsAction action = new GlueClipsAction(track, first, second);
+        GlueClipsAction action = new GlueClipsAction(track, first, second, RATE, TEMPO);
         undoManager.execute(action);
 
         AudioClip merged = track.getClips().getFirst();
@@ -69,7 +80,7 @@ class GlueClipsActionTest {
         track.addClip(first);
         track.addClip(second);
 
-        GlueClipsAction action = new GlueClipsAction(track, first, second);
+        GlueClipsAction action = new GlueClipsAction(track, first, second, RATE, TEMPO);
         undoManager.execute(action);
         assertThat(track.getClips()).hasSize(1);
 
@@ -86,7 +97,7 @@ class GlueClipsActionTest {
         track.addClip(first);
         track.addClip(second);
 
-        GlueClipsAction action = new GlueClipsAction(track, first, second);
+        GlueClipsAction action = new GlueClipsAction(track, first, second, RATE, TEMPO);
         undoManager.execute(action);
         undoManager.undo();
 
@@ -102,7 +113,7 @@ class GlueClipsActionTest {
     void shouldHaveCorrectDescription() {
         AudioClip first = new AudioClip("A", 0.0, 4.0, null);
         AudioClip second = new AudioClip("B", 4.0, 4.0, null);
-        GlueClipsAction action = new GlueClipsAction(track, first, second);
+        GlueClipsAction action = new GlueClipsAction(track, first, second, RATE, TEMPO);
 
         assertThat(action.description()).isEqualTo("Glue Clips");
     }
@@ -112,7 +123,7 @@ class GlueClipsActionTest {
         AudioClip first = new AudioClip("A", 8.0, 4.0, null);
         AudioClip second = new AudioClip("B", 0.0, 4.0, null);
 
-        assertThatThrownBy(() -> new GlueClipsAction(track, first, second))
+        assertThatThrownBy(() -> new GlueClipsAction(track, first, second, RATE, TEMPO))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -120,7 +131,7 @@ class GlueClipsActionTest {
     void shouldRejectSameClipInstance() {
         AudioClip clip = new AudioClip("A", 0.0, 4.0, null);
 
-        assertThatThrownBy(() -> new GlueClipsAction(track, clip, clip))
+        assertThatThrownBy(() -> new GlueClipsAction(track, clip, clip, RATE, TEMPO))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("distinct");
     }
@@ -130,7 +141,7 @@ class GlueClipsActionTest {
         AudioClip first = new AudioClip("A", 0.0, 4.0, null);
         AudioClip second = new AudioClip("B", 6.0, 4.0, null);
 
-        assertThatThrownBy(() -> new GlueClipsAction(track, first, second))
+        assertThatThrownBy(() -> new GlueClipsAction(track, first, second, RATE, TEMPO))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("adjacent");
     }
@@ -140,7 +151,7 @@ class GlueClipsActionTest {
         AudioClip first = new AudioClip("A", 0.0, 6.0, null);
         AudioClip second = new AudioClip("B", 4.0, 4.0, null);
 
-        assertThatThrownBy(() -> new GlueClipsAction(track, first, second))
+        assertThatThrownBy(() -> new GlueClipsAction(track, first, second, RATE, TEMPO))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("adjacent");
     }
@@ -150,7 +161,7 @@ class GlueClipsActionTest {
         AudioClip first = new AudioClip("A", 0.0, 4.0, "/audio/a.wav");
         AudioClip second = new AudioClip("B", 4.0, 4.0, "/audio/b.wav");
 
-        assertThatThrownBy(() -> new GlueClipsAction(track, first, second))
+        assertThatThrownBy(() -> new GlueClipsAction(track, first, second, RATE, TEMPO))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("source file path");
     }
@@ -164,7 +175,7 @@ class GlueClipsActionTest {
         AudioClip second = new AudioClip("B", 4.0, 4.0, null);
         second.setAudioData(bufferB);
 
-        assertThatThrownBy(() -> new GlueClipsAction(track, first, second))
+        assertThatThrownBy(() -> new GlueClipsAction(track, first, second, RATE, TEMPO))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("audio data");
     }
@@ -175,10 +186,11 @@ class GlueClipsActionTest {
         first.setSourceOffsetBeats(2.0);
         first.setGainDb(-3.0);
         AudioClip second = new AudioClip("B", 4.0, 4.0, "/audio/a.wav");
+        second.setSourceOffsetBeats(6.0);
         track.addClip(first);
         track.addClip(second);
 
-        GlueClipsAction action = new GlueClipsAction(track, first, second);
+        GlueClipsAction action = new GlueClipsAction(track, first, second, RATE, TEMPO);
         undoManager.execute(action);
 
         AudioClip merged = track.getClips().getFirst();
@@ -196,10 +208,11 @@ class GlueClipsActionTest {
         first.setSourceSegmentPaths(segments);
         AudioClip second = new AudioClip("Take", 4.0, 4.0, segments.getFirst());
         second.setSourceSegmentPaths(segments);
+        second.setSourceOffsetBeats(4.0);
         track.addClip(first);
         track.addClip(second);
 
-        undoManager.execute(new GlueClipsAction(track, first, second));
+        undoManager.execute(new GlueClipsAction(track, first, second, RATE, TEMPO));
 
         AudioClip merged = track.getClips().getFirst();
         assertThat(merged.getSourceSegmentPaths()).containsExactlyElementsOf(segments);
@@ -214,7 +227,7 @@ class GlueClipsActionTest {
         AudioClip second = new AudioClip("B", 4.0, 4.0, "/takes/t1/segment-000.wav");
         second.setSourceSegmentPaths(List.of("/takes/t1/segment-000.wav"));
 
-        assertThatThrownBy(() -> new GlueClipsAction(track, first, second))
+        assertThatThrownBy(() -> new GlueClipsAction(track, first, second, RATE, TEMPO))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("segment list");
     }
@@ -230,7 +243,7 @@ class GlueClipsActionTest {
         track.addClip(first);
         track.addClip(second);
 
-        GlueClipsAction action = new GlueClipsAction(track, first, second);
+        GlueClipsAction action = new GlueClipsAction(track, first, second, RATE, TEMPO);
         undoManager.execute(action);
 
         AudioClip merged = track.getClips().getFirst();
@@ -250,7 +263,7 @@ class GlueClipsActionTest {
         track.addClip(first);
         track.addClip(second);
 
-        undoManager.execute(new GlueClipsAction(track, first, second));
+        undoManager.execute(new GlueClipsAction(track, first, second, RATE, TEMPO));
 
         assertThat(track.getClips()).singleElement().matches(merged -> merged.isCompOutputOf(owner));
     }
@@ -264,7 +277,7 @@ class GlueClipsActionTest {
         track.addClip(comp);
         track.addClip(user);
 
-        undoManager.execute(new GlueClipsAction(track, comp, user));
+        undoManager.execute(new GlueClipsAction(track, comp, user, RATE, TEMPO));
 
         assertThat(track.getClips()).singleElement().matches(merged -> merged.compOutputOwner().isEmpty());
         undoManager.undo();
@@ -281,7 +294,7 @@ class GlueClipsActionTest {
         track.addClip(first);
         track.addClip(second);
 
-        undoManager.execute(new GlueClipsAction(track, first, second));
+        undoManager.execute(new GlueClipsAction(track, first, second, RATE, TEMPO));
 
         assertThat(track.getClips()).singleElement().matches(merged -> merged.compOutputOwner().isEmpty());
     }
@@ -294,7 +307,7 @@ class GlueClipsActionTest {
         AudioClip second = new AudioClip("B", 4.0, 4.0, null);
         track.addClip(first);
         track.addClip(second);
-        undoManager.execute(new GlueClipsAction(track, first, second));
+        undoManager.execute(new GlueClipsAction(track, first, second, RATE, TEMPO));
         undoManager.undo();
         track.removeClip(first);
         track.removeClip(second);
@@ -317,7 +330,7 @@ class GlueClipsActionTest {
         AudioClip second = new AudioClip("B", 4.0, 4.0, null);
         track.addClip(first);
         track.addClip(second);
-        undoManager.execute(new GlueClipsAction(track, first, second));
+        undoManager.execute(new GlueClipsAction(track, first, second, RATE, TEMPO));
         AudioClip merged = track.getClips().getFirst();
         track.removeClip(merged);
         AudioClip recompiled = new AudioClip("Comp", 0.0, 8.0, null);
@@ -326,5 +339,65 @@ class GlueClipsActionTest {
         undoManager.undo();
 
         assertThat(track.getClips()).containsExactly(recompiled);
+    }
+
+    @Test
+    void glueOfTwoHalvesOfATakeKeepsItsNativeRateAndItsSharedEnvelope() {
+        AudioClip take = new AudioClip("Take", 0.0, 8.0, "/takes/t1.wav");
+        take.setAudioData(new float[2][192_000]);
+        take.setSourceRateMetadata(new SourceRateMetadata(48_000, 2, 192_000));
+        ClipGainEnvelope ride = new ClipGainEnvelope(List.of(
+                new BreakpointDb(0L, 0.0, CurveShape.LINEAR),
+                new BreakpointDb(6 * FRAMES_PER_BEAT, -6.0, CurveShape.LINEAR)));
+        take.setGainEnvelope(ride);
+        track.addClip(take);
+        undoManager.execute(new SplitClipAction(track, take, 4.0));
+        AudioClip secondHalf = track.getClips().getLast();
+
+        undoManager.execute(new GlueClipsAction(track, take, secondHalf, 96_000.0, TEMPO));
+
+        AudioClip merged = track.getClips().getFirst();
+        assertThat(merged.getSourceRateMetadata()).isEqualTo(new SourceRateMetadata(48_000, 2, 192_000));
+        assertThat(merged.getGainEnvelope()).isSameAs(ride);
+    }
+
+    @Test
+    void glueOfASplitWithOneHalfDippedPlaysTheSameGainBeforeAndAfter() {
+        AudioClip clip = new AudioClip("Vocal", 0.0, 8.0, "/audio/vocal.wav");
+        clip.setAudioData(new float[1][8 * (int) FRAMES_PER_BEAT]);
+        clip.setGainDb(-3.0);
+        track.addClip(clip);
+        undoManager.execute(new SplitClipAction(track, clip, 4.0));
+        AudioClip secondHalf = track.getClips().getLast();
+        secondHalf.setGainEnvelope(new ClipGainEnvelope(List.of(
+                new BreakpointDb(5 * FRAMES_PER_BEAT, -3.0, CurveShape.LINEAR),
+                new BreakpointDb(6 * FRAMES_PER_BEAT, -15.0, CurveShape.LINEAR),
+                new BreakpointDb(7 * FRAMES_PER_BEAT, -3.0, CurveShape.LINEAR))));
+        ClipGainEnvelope secondBefore = secondHalf.getGainEnvelope();
+
+        undoManager.execute(new GlueClipsAction(track, clip, secondHalf, RATE, TEMPO));
+
+        ClipGainEnvelope merged = track.getClips().getFirst().getGainEnvelope();
+        assertThat(merged).as("the halves played different gains").isNotNull();
+        long junction = 4 * FRAMES_PER_BEAT;
+        for (long frame = 0; frame < junction; frame += 997) {
+            assertThat(merged.dbAtFrame(frame)).as("frame %d of the first half", frame).isCloseTo(-3.0, within(1e-9));
+        }
+        assertThat(merged.dbAtFrame(junction - 1)).isCloseTo(-3.0, within(1e-9));
+        for (long frame = junction; frame < 8 * FRAMES_PER_BEAT; frame += 997) {
+            assertThat(merged.dbAtFrame(frame)).as("frame %d of the second half", frame)
+                    .isCloseTo(secondBefore.dbAtFrame(frame), within(1e-9));
+        }
+    }
+
+    @Test
+    void glueRefusesASecondClipThatDoesNotContinueTheFirstsSource() {
+        AudioClip first = new AudioClip("A", 0.0, 4.0, "/audio/a.wav");
+        AudioClip slipped = new AudioClip("B", 4.0, 4.0, "/audio/a.wav");
+        slipped.setSourceOffsetBeats(5.0);
+
+        assertThat(GlueClipsAction.continuesSource(first, slipped)).isFalse();
+        assertThatThrownBy(() -> new GlueClipsAction(track, first, slipped, RATE, TEMPO))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 }

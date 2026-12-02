@@ -187,6 +187,7 @@ class ArrangementEditsAreRefusedWhileProjectActionsAreNotAllowedTest {
         rig.allowed.set(true);
         runOnFx(() -> fold.executeAccessibleAction(AccessibleAction.FIRE));
         assertThat(onFx(() -> rig.vox.getFoldState().automationFolded())).isTrue();
+        assertThat(rig.dirtyMarks).as("the saved fold state changed: the project is modified").hasValue(1);
     }
 
     private void remove() throws Exception {

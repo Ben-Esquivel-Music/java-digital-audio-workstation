@@ -3,9 +3,14 @@ package com.benesquivelmusic.daw.core.audio;
 import com.benesquivelmusic.daw.core.event.EventBusPublisher;
 import com.benesquivelmusic.daw.core.track.Track;
 import com.benesquivelmusic.daw.core.undo.UndoableAction;
+import com.benesquivelmusic.daw.sdk.audio.ClipGainEnvelope;
+import com.benesquivelmusic.daw.sdk.audio.ClipGainEnvelope.BreakpointDb;
+import com.benesquivelmusic.daw.sdk.audio.CurveShape;
 import com.benesquivelmusic.daw.sdk.event.ClipEvent;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -37,6 +42,7 @@ public final class GlueClipsAction implements UndoableAction {
     private final Track track;
     private final AudioClip first;
     private final AudioClip second;
+    private final double envelopeFramesPerBeat;
 
     private AudioClip merged;
     /** Whether the last {@link #execute()} glued the clips; its undo reverts only then. */
@@ -48,18 +54,25 @@ public final class GlueClipsAction implements UndoableAction {
     /**
      * Creates a new glue-clips action.
      *
-     * @param track  the track containing both clips
-     * @param first  the earlier clip (by start beat)
-     * @param second the later clip (by start beat)
+     * @param track          the track containing both clips
+     * @param first          the earlier clip (by start beat)
+     * @param second         the later clip (by start beat)
+     * @param playbackRateHz the rate playback runs at, in whose frames the
+     *                       merged gain envelope is built
+     * @param tempoBpm       the tempo playback uses
      * @throws IllegalArgumentException if the clips are the same instance, are not
      *         in order, are not adjacent (i.e. the first clip's end beat does not
-     *         approximately equal the second clip's start beat), or do not share
-     *         the same source file path, source segment list and audio data buffer
+     *         approximately equal the second clip's start beat), do not share
+     *         the same source file path, source segment list and audio data
+     *         buffer, or the second does not continue the first's source
+     *         ({@link #continuesSource})
      */
-    public GlueClipsAction(Track track, AudioClip first, AudioClip second) {
+    public GlueClipsAction(Track track, AudioClip first, AudioClip second,
+                           double playbackRateHz, double tempoBpm) {
         this.track = Objects.requireNonNull(track, "track must not be null");
         this.first = Objects.requireNonNull(first, "first must not be null");
         this.second = Objects.requireNonNull(second, "second must not be null");
+        this.envelopeFramesPerBeat = ClipSourceFrames.envelopeFramesPerBeat(playbackRateHz, tempoBpm);
 
         if (first == second) {
             throw new IllegalArgumentException("first and second must be distinct clip instances");
@@ -87,6 +100,44 @@ public final class GlueClipsAction implements UndoableAction {
             throw new IllegalArgumentException(
                     "clips must share the same audio data buffer to be glued");
         }
+        if (!continuesSource(first, second)) {
+            throw new IllegalArgumentException(
+                    "second clip must continue the first's source to be glued");
+        }
+    }
+
+    /**
+     * Whether the two clips hold the same source: the same source file path,
+     * source segment list and audio data buffer.
+     *
+     * @param first  the earlier clip
+     * @param second the later clip
+     * @return whether a glue would keep reading one source
+     */
+    public static boolean sharesSource(AudioClip first, AudioClip second) {
+        return Objects.equals(first.getSourceFilePath(), second.getSourceFilePath())
+                && first.getSourceSegmentPaths().equals(second.getSourceSegmentPaths())
+                && first.getAudioData() == second.getAudioData();
+    }
+
+    /**
+     * Whether the second clip's source window starts where the first's ends,
+     * so the merged clip plays what the two played. Clips that hold no
+     * source play nothing either way and always continue each other.
+     *
+     * @param first  the earlier clip
+     * @param second the later clip
+     * @return whether the second continues the first's source (342-R13)
+     */
+    public static boolean continuesSource(AudioClip first, AudioClip second) {
+        boolean holdsSource = first.getAudioData() != null
+                || first.getSourceFilePath() != null
+                || !first.getSourceSegmentPaths().isEmpty();
+        if (!holdsSource) {
+            return true;
+        }
+        double firstSourceEnd = first.getSourceOffsetBeats() + first.getDurationBeats();
+        return Math.abs(second.getSourceOffsetBeats() - firstSourceEnd) <= BEAT_EPSILON;
     }
 
     @Override
@@ -109,6 +160,10 @@ public final class GlueClipsAction implements UndoableAction {
         merged.setSourceSegmentPaths(first.getSourceSegmentPaths());
         merged.setSourceOffsetBeats(first.getSourceOffsetBeats());
         merged.setGainDb(first.getGainDb());
+        merged.setGainEnvelope(mergedEnvelope());
+        // One shared buffer, so one native rate: without it a take at another
+        // rate would play unconverted.
+        merged.setSourceRateMetadata(first.getSourceRateMetadata());
         merged.setReversed(first.isReversed());
         merged.setFadeInBeats(first.getFadeInBeats());
         merged.setFadeInCurveType(first.getFadeInCurveType());
@@ -159,6 +214,63 @@ public final class GlueClipsAction implements UndoableAction {
             EventBusPublisher.publish(new ClipEvent.Added(
                     trackId, UUID.fromString(second.getId()), now));
         }
+    }
+
+    /**
+     * The gain the merged clip plays (342-R13): one envelope both halves
+     * share, or none when both play the same {@code gainDb}; otherwise an
+     * envelope that plays each half's own gain over its own window, stepping
+     * from the first's level at frame {@code J - 1} to the second's at the
+     * junction frame {@code J}, the first frame playback reads for the second.
+     */
+    private ClipGainEnvelope mergedEnvelope() {
+        ClipGainEnvelope firstEnvelope = first.getGainEnvelope();
+        ClipGainEnvelope secondEnvelope = second.getGainEnvelope();
+        if (firstEnvelope == secondEnvelope
+                && (firstEnvelope != null || first.getGainDb() == second.getGainDb())) {
+            return firstEnvelope;
+        }
+        long junction = Math.round(second.getSourceOffsetBeats() * envelopeFramesPerBeat);
+        if (junction < 1L) {
+            // The first half reads no frame of the source: only the second's gain is heard.
+            return secondEnvelope != null ? secondEnvelope : ClipGainEnvelope.constant(second.getGainDb());
+        }
+        long lastOfFirst = junction - 1L;
+        List<BreakpointDb> points = new ArrayList<>();
+        double firstLevel = first.getGainDb();
+        if (firstEnvelope != null) {
+            for (BreakpointDb point : firstEnvelope.breakpoints()) {
+                if (point.frameOffsetInClip() < lastOfFirst) {
+                    points.add(point);
+                }
+            }
+            firstLevel = firstEnvelope.dbAtFrame(lastOfFirst);
+        }
+        points.add(new BreakpointDb(lastOfFirst, firstLevel, CurveShape.LINEAR));
+        if (secondEnvelope == null) {
+            points.add(new BreakpointDb(junction, second.getGainDb(), CurveShape.LINEAR));
+            return new ClipGainEnvelope(points);
+        }
+        points.add(new BreakpointDb(junction, secondEnvelope.dbAtFrame(junction),
+                curveAt(secondEnvelope, junction)));
+        for (BreakpointDb point : secondEnvelope.breakpoints()) {
+            if (point.frameOffsetInClip() > junction) {
+                points.add(point);
+            }
+        }
+        return new ClipGainEnvelope(points);
+    }
+
+    /** The curve of the envelope's segment that holds {@code frame}. */
+    private static CurveShape curveAt(ClipGainEnvelope envelope, long frame) {
+        CurveShape curve = CurveShape.LINEAR;
+        for (BreakpointDb point : envelope.breakpoints()) {
+            if (point.frameOffsetInClip() > frame) {
+                break;
+            }
+            curve = point.curve();
+        }
+        return curve;
     }
 
     /**

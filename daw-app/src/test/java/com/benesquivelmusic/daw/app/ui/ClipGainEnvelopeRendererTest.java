@@ -133,46 +133,4 @@ class ClipGainEnvelopeRendererTest {
                 0, 60, PIXELS_PER_BEAT, 0, SAMPLES_PER_BEAT, 0, 0);
         assertThat(idx).isEqualTo(-1);
     }
-
-    // ── addBreakpointAt ───────────────────────────────────────────────────
-
-    @Test
-    void addBreakpointAt_insertsAtXY_onExistingEnvelope() {
-        ClipGainEnvelope env = ClipGainEnvelope.constant(0.0);
-        double clipY = 100.0, clipHeight = 60.0;
-        long targetFrame = 11_025L;
-        double px = ClipGainEnvelopeRenderer.frameToX(targetFrame, SAMPLES_PER_BEAT,
-                PIXELS_PER_BEAT, 0.0, 0.0, 0.0);
-        double py = ClipGainEnvelopeRenderer.dbToY(-6.0, clipY, clipHeight);
-
-        ClipGainEnvelope updated = ClipGainEnvelopeRenderer.addBreakpointAt(
-                env, px, py, clipY, clipHeight,
-                PIXELS_PER_BEAT, 0.0, SAMPLES_PER_BEAT, 0.0, 0.0,
-                CurveShape.LINEAR);
-
-        assertThat(updated.breakpoints()).hasSize(2);
-        var added = updated.breakpoints().get(1);
-        assertThat(added.frameOffsetInClip()).isEqualTo(targetFrame);
-        assertThat(added.dbGain()).isCloseTo(-6.0, within(1e-9));
-        assertThat(added.curve()).isEqualTo(CurveShape.LINEAR);
-    }
-
-    @Test
-    void addBreakpointAt_nullEnvelope_createsSingleBreakpointAtClickedDb() {
-        double clipY = 0.0, clipHeight = 60.0;
-        // Choose a y that corresponds to a specific non-zero dB value
-        double targetDb = -9.0;
-        double y = ClipGainEnvelopeRenderer.dbToY(targetDb, clipY, clipHeight);
-
-        ClipGainEnvelope updated = ClipGainEnvelopeRenderer.addBreakpointAt(
-                null, 0.0, y, clipY, clipHeight,
-                PIXELS_PER_BEAT, 0.0, SAMPLES_PER_BEAT, 0.0, 0.0,
-                null);
-
-        // Should seed exactly one breakpoint — no phantom 0 dB anchor.
-        assertThat(updated).isNotNull();
-        assertThat(updated.breakpoints()).hasSize(1);
-        assertThat(updated.breakpoints().getFirst().dbGain())
-                .isCloseTo(targetDb, within(1e-9));
-    }
 }

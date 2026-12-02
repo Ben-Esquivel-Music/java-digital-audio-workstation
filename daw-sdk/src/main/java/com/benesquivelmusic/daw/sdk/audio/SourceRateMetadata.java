@@ -1,5 +1,6 @@
 package com.benesquivelmusic.daw.sdk.audio;
 
+import java.math.BigDecimal;
 import java.util.Objects;
 
 /**
@@ -107,10 +108,6 @@ public record SourceRateMetadata(int nativeRateHz, int channels, long framesPerC
     }
 
     private static String formatKhz(int hz) {
-        double khz = hz / 1000.0;
-        // Strip trailing .0 for whole-number kHz values (44.1 stays, 48 shows as "48").
-        return (khz == Math.floor(khz))
-                ? Integer.toString((int) khz)
-                : String.format(java.util.Locale.ROOT, "%.1f", khz);
+        return BigDecimal.valueOf(hz).movePointLeft(3).stripTrailingZeros().toPlainString();
     }
 }

@@ -1,9 +1,12 @@
 package com.benesquivelmusic.daw.core.export;
 
 import com.benesquivelmusic.daw.core.audio.AudioClip;
+import com.benesquivelmusic.daw.core.audio.ClipSourceFrames;
 import com.benesquivelmusic.daw.core.audio.RenderPipeline;
 import com.benesquivelmusic.daw.core.track.Track;
+import com.benesquivelmusic.daw.sdk.audio.ClipGainEnvelope;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -11,8 +14,11 @@ import java.util.Objects;
  * Bounces a track's audio clips into a single contiguous audio buffer.
  *
  * <p>Each clip with in-memory audio data is placed at its beat position
- * (converted to sample frames using the project tempo and sample rate),
- * scaled by its {@code gainDb}, and summed into the output buffer.
+ * (converted to sample frames using the project tempo and sample rate);
+ * its source window (from {@code sourceOffsetBeats}, {@code durationBeats}
+ * long) is read as live playback reads it, scaled by its gain envelope, or
+ * by its {@code gainDb} when it has none, and summed into the output buffer.
+ * A take at another native rate is read unconverted.
  * Overlapping clips are mixed by simple summation, and the result is
  * clamped to {@code [-1.0, 1.0]}. The output is therefore a "raw" pre-fader
  * summing of the track's clip audio — no mixer-channel volume, pan, or
@@ -108,29 +114,10 @@ public final class TrackBouncer {
         }
 
         float[][] output = new float[channels][totalFrames];
+        double samplesPerBeat = ClipSourceFrames.envelopeFramesPerBeat(sampleRate, tempo);
 
         for (AudioClip clip : clips) {
-            float[][] clipData = clip.getAudioData();
-            if (clipData == null || clipData.length == 0) {
-                continue;
-            }
-
-            int startFrame = beatsToFrames(clip.getStartBeat(), sampleRate, tempo);
-            int clipChannels = clipData.length;
-            int clipSamples = clipData[0].length;
-
-            // Apply gain
-            double gainLinear = Math.pow(10.0, clip.getGainDb() / 20.0);
-
-            for (int ch = 0; ch < channels; ch++) {
-                int srcChannel = Math.min(ch, clipChannels - 1);
-                for (int i = 0; i < clipSamples; i++) {
-                    int outIdx = startFrame + i;
-                    if (outIdx >= 0 && outIdx < totalFrames) {
-                        output[ch][outIdx] += (float) (clipData[srcChannel][i] * gainLinear);
-                    }
-                }
-            }
+            addClipWindow(output, clip, sampleRate, tempo, samplesPerBeat);
         }
 
         // Clamp to [-1.0, 1.0]
@@ -141,6 +128,54 @@ public final class TrackBouncer {
         }
 
         return output;
+    }
+
+    /**
+     * Sums the clip's source window {@code [sourceOffsetBeats, sourceOffsetBeats
+     * + durationBeats)} into the output at the clip's position, with silence
+     * before the buffer's frame 0 and past its end, scaled by the gain
+     * envelope when the clip has one and by {@code gainDb} otherwise — the
+     * reads and the gain of {@code RenderPipeline.renderSegment}.
+     */
+    private static void addClipWindow(float[][] output, AudioClip clip, int sampleRate, double tempo,
+                                      double samplesPerBeat) {
+        float[][] clipData = clip.getAudioData();
+        int audioLength = (int) ClipSourceFrames.attachedFrames(clipData);
+        if (audioLength <= 0) {
+            return;
+        }
+        int totalFrames = output[0].length;
+        int outStart = beatsToFrames(clip.getStartBeat(), sampleRate, tempo);
+        int outEnd = Math.min(beatsToFrames(clip.getEndBeat(), sampleRate, tempo), totalFrames);
+        int srcStart = (int) Math.round(clip.getSourceOffsetBeats() * samplesPerBeat);
+        if (srcStart < 0) {
+            outStart += -srcStart;
+            srcStart = 0;
+        }
+        if (outStart < 0) {
+            srcStart += -outStart;
+            outStart = 0;
+        }
+        int copyLength = Math.min(outEnd - outStart, audioLength - srcStart);
+        if (copyLength <= 0) {
+            return;
+        }
+
+        float[] gains = new float[copyLength];
+        ClipGainEnvelope envelope = clip.getGainEnvelope();
+        if (envelope != null) {
+            envelope.fillLinearGains(srcStart, gains, copyLength);
+        } else {
+            Arrays.fill(gains, (float) Math.pow(10.0, clip.getGainDb() / 20.0));
+        }
+
+        int clipChannels = clipData.length;
+        for (int ch = 0; ch < output.length; ch++) {
+            float[] source = clipData[Math.min(ch, clipChannels - 1)];
+            for (int f = 0; f < copyLength; f++) {
+                output[ch][outStart + f] += source[srcStart + f] * gains[f];
+            }
+        }
     }
 
     /**

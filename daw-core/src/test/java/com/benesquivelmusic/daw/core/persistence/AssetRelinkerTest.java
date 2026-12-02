@@ -244,7 +244,7 @@ class AssetRelinkerTest {
         assertThat(unrelated.getSourceFilePath()).isEqualTo(tempDir.resolve("other.wav").toString());
         assertThat(unrelated.getAudioData()).isNull();
         assertThat(project.isDirty()).isTrue();
-        new GlueClipsAction(drums, first, second).execute();
+        new GlueClipsAction(drums, first, second, 48_000.0, 120.0).execute();
         assertThat(drums.getClips()).singleElement().extracting(AudioClip::getAudioData).isSameAs(relinkedAudio);
     }
 

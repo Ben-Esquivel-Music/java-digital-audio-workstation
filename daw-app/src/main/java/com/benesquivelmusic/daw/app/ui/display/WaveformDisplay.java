@@ -40,9 +40,16 @@ public final class WaveformDisplay extends GpuCanvasView {
     private static final Color DEFAULT_BACKGROUND = Color.web("#1a1a2e");
     private static final Color DEFAULT_CENTER_LINE = Color.web("#ffffff", 0.15);
 
+    /**
+     * Whether the cursor is drawn. {@code AT_POSITION} is the original rule (drawn while its
+     * position is above 0); {@code SHOWN} draws it at 0 too, {@code HIDDEN} never draws it.
+     */
+    private enum CursorState { AT_POSITION, SHOWN, HIDDEN }
+
     private WaveformData data;
     private double cursorPosition; // 0.0 to 1.0
     private double cursorVelocity; // normalized units per second; integrated when animated
+    private CursorState cursorState = CursorState.AT_POSITION;
 
     private Color peakColor = DEFAULT_PEAK_COLOR;
     private Color rmsColor = DEFAULT_RMS_COLOR;
@@ -68,6 +75,15 @@ public final class WaveformDisplay extends GpuCanvasView {
     }
 
     /**
+     * Returns the data drawn, or {@code null} when the display shows none.
+     *
+     * @return the waveform data
+     */
+    public WaveformData getWaveformData() {
+        return data;
+    }
+
+    /**
      * Sets the playback cursor position (0.0 to 1.0) and requests a re-render.
      *
      * <p>{@link GpuCanvas#requestRender()} renders synchronously on the FX
@@ -79,7 +95,51 @@ public final class WaveformDisplay extends GpuCanvasView {
      */
     public void setCursorPosition(double position) {
         this.cursorPosition = clampPosition(position);
+        this.cursorState = CursorState.AT_POSITION;
         gpuCanvas().requestRender();
+    }
+
+    /**
+     * Draws the cursor at {@code position} (0.0 to 1.0), at 0 as well, until
+     * {@link #hideCursor()} or {@link #setCursorPosition(double)}. Renders only
+     * when the drawn cursor changes.
+     *
+     * @param position normalized cursor position
+     */
+    public void showCursorAt(double position) {
+        double clamped = clampPosition(position);
+        if (cursorState == CursorState.SHOWN && clamped == cursorPosition) {
+            return;
+        }
+        cursorPosition = clamped;
+        cursorState = CursorState.SHOWN;
+        gpuCanvas().requestRender();
+    }
+
+    /**
+     * Hides the cursor until {@link #showCursorAt(double)} or
+     * {@link #setCursorPosition(double)}; a clamp would otherwise pin a
+     * position outside the data to an edge. Renders only when the cursor was drawn.
+     */
+    public void hideCursor() {
+        if (cursorState == CursorState.HIDDEN) {
+            return;
+        }
+        cursorState = CursorState.HIDDEN;
+        gpuCanvas().requestRender();
+    }
+
+    /**
+     * Returns whether the cursor is drawn over the data.
+     *
+     * @return {@code true} when a cursor line is drawn
+     */
+    public boolean isCursorVisible() {
+        return data != null && switch (cursorState) {
+            case AT_POSITION -> cursorPosition > 0;
+            case SHOWN -> true;
+            case HIDDEN -> false;
+        };
     }
 
     /**
@@ -242,7 +302,7 @@ public final class WaveformDisplay extends GpuCanvasView {
         gc.stroke();
 
         // Draw playback cursor
-        if (cursorPosition > 0) {
+        if (isCursorVisible()) {
             double cursorX = cursorPosition * w;
             gc.setStroke(cursorColor);
             gc.setLineWidth(2.0);

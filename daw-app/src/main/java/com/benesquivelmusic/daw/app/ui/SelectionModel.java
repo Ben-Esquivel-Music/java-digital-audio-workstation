@@ -341,6 +341,24 @@ public final class SelectionModel {
     }
 
     /**
+     * Returns the most recently selected clip that is still selected, by the
+     * same recency as {@link #getFocusedTrack()}: an audio clip with its
+     * track, a MIDI clip, or {@link ClipFocus#NONE}.
+     *
+     * @return the focused clip, never {@code null}
+     */
+    public ClipFocus getClipFocus() {
+        Map.Entry<Object, Track> focused = selectionRecency.lastEntry();
+        if (focused == null) {
+            return ClipFocus.NONE;
+        }
+        return switch (focused.getKey()) {
+            case AudioClip clip -> new ClipFocus.Audio(focused.getValue(), clip);
+            default -> new ClipFocus.Midi(focused.getValue());
+        };
+    }
+
+    /**
      * Returns {@code true} if the given clip is currently selected.
      *
      * @param clip the clip to check

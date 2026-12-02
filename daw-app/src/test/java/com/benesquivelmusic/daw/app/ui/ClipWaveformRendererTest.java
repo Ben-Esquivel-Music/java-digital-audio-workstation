@@ -1,74 +1,92 @@
 package com.benesquivelmusic.daw.app.ui;
 
-import javafx.application.Platform;
+import com.benesquivelmusic.daw.app.ui.peaks.PeakPyramid;
+
+import javafx.scene.SnapshotParameters;
 import javafx.scene.canvas.Canvas;
-import javafx.scene.canvas.GraphicsContext;
+import javafx.scene.image.PixelReader;
+import javafx.scene.paint.Color;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-
+import static com.benesquivelmusic.daw.app.ui.OpenProjectFixture.onFx;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Smoke tests for {@link ClipWaveformRenderer} — verifies that the
- * renderer handles empty, short, visible, and off-screen inputs without
- * throwing. Full-pixel waveform verification would require a pixel-reader
- * test fixture, which is out of scope for this extraction.
+ * {@link ClipWaveformRenderer} draws a clip's window from its peaks: only
+ * where the window overlaps the source, and never outside the clip body.
  */
 @ExtendWith(JavaFxToolkitExtension.class)
 class ClipWaveformRendererTest {
 
-    @Test
-    void shouldHandleNullAndEmptyAudioData() throws Exception {
-        runOnFxThread(gc -> {
-            ClipWaveformRenderer.draw(gc, null, 0, 0, 100, 60, 400);
-            ClipWaveformRenderer.draw(gc, new float[0][], 0, 0, 100, 60, 400);
-            ClipWaveformRenderer.draw(gc, new float[][]{new float[0]}, 0, 0, 100, 60, 400);
-        });
-    }
+    private static final int CANVAS_WIDTH = 400;
+    private static final int CANVAS_HEIGHT = 100;
+    private static final double BODY_TOP = 20.0;
+    private static final double BODY_HEIGHT = 60.0;
+    private static final int BLACK = 0xFF000000;
 
     @Test
-    void shouldSkipRenderingBelowMinimumWidth() throws Exception {
-        runOnFxThread(gc ->
-                ClipWaveformRenderer.draw(gc, mkSine(512),
-                        0, 0, 2, 60, 400));
-    }
+    void theWindowIsDrawnOnlyWhereItOverlapsTheSource() throws Exception {
+        // 64 frames per pixel over 4096 frames: the source covers pixels 0-63
+        // from frame 0; started 20 pixels before frame 0 it covers 20-83.
+        PeakPyramid peaks = PeakPyramid.of(alternating(4_096, 0.9f));
 
-    @Test
-    void shouldRenderVisibleClipWithoutError() throws Exception {
-        runOnFxThread(gc ->
-                ClipWaveformRenderer.draw(gc, mkSine(4096),
-                        10, 10, 200, 60, 400));
+        PixelReader fromTheStart = onFx(() -> render(peaks, 0.0));
+        assertThat(drawnInColumn(fromTheStart, 30)).as("inside the source").isTrue();
+        assertThat(drawnInColumn(fromTheStart, 100)).as("past the end of the source: no line at all").isFalse();
+
+        PixelReader beforeTheStart = onFx(() -> render(peaks, -20 * 64.0));
+        assertThat(drawnInColumn(beforeTheStart, 10)).as("before frame 0: nothing").isFalse();
+        assertThat(drawnInColumn(beforeTheStart, 50)).isTrue();
     }
 
     @Test
-    void shouldHandleOffScreenClip() throws Exception {
-        runOnFxThread(gc ->
-                ClipWaveformRenderer.draw(gc, mkSine(4096),
-                        -300, 10, 200, 60, 400));
-    }
+    void overRangeSamplesStayInsideTheClipBody() throws Exception {
+        PeakPyramid peaks = PeakPyramid.of(alternating(4_096, 4.0f));
 
-    private static float[][] mkSine(int samples) {
-        float[] data = new float[samples];
-        for (int i = 0; i < samples; i++) {
-            data[i] = (float) Math.sin(i * 0.01);
-        }
-        return new float[][]{data};
-    }
+        PixelReader pixels = onFx(() -> render(peaks, 0.0));
 
-    private static void runOnFxThread(java.util.function.Consumer<GraphicsContext> action) throws Exception {
-        CountDownLatch latch = new CountDownLatch(1);
-        Platform.runLater(() -> {
-            try {
-                Canvas canvas = new Canvas(400, 200);
-                action.accept(canvas.getGraphicsContext2D());
-            } finally {
-                latch.countDown();
+        assertThat(drawnInColumn(pixels, 30)).isTrue();
+        for (int y = 0; y < CANVAS_HEIGHT; y++) {
+            boolean insideBody = y >= BODY_TOP && y < BODY_TOP + BODY_HEIGHT;
+            if (!insideBody) {
+                assertThat(pixels.getArgb(30, y)).as("row %d, outside the body", y).isEqualTo(BLACK);
             }
-        });
-        assertThat(latch.await(3, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    void anEmptyPyramidDrawsNothing() throws Exception {
+        PixelReader pixels = onFx(() -> render(PeakPyramid.of(new float[0][]), 0.0));
+
+        assertThat(drawnInColumn(pixels, 30)).isFalse();
+    }
+
+    /** Draws a 200 px clip body at x 0 from {@code firstFrame}, 64 frames per pixel, and snapshots it. FX thread. */
+    private static PixelReader render(PeakPyramid peaks, double firstFrame) {
+        Canvas canvas = new Canvas(CANVAS_WIDTH, CANVAS_HEIGHT);
+        ClipWaveformRenderer.draw(canvas.getGraphicsContext2D(), peaks, firstFrame, 64.0,
+                0.0, BODY_TOP, 200.0, BODY_HEIGHT, CANVAS_WIDTH);
+        SnapshotParameters parameters = new SnapshotParameters();
+        parameters.setFill(Color.BLACK);
+        return canvas.snapshot(parameters, null).getPixelReader();
+    }
+
+    private static boolean drawnInColumn(PixelReader pixels, int x) {
+        for (int y = 0; y < CANVAS_HEIGHT; y++) {
+            if (pixels.getArgb(x, y) != BLACK) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static float[][] alternating(int frames, float amplitude) {
+        float[] channel = new float[frames];
+        for (int frame = 0; frame < frames; frame++) {
+            channel[frame] = frame % 2 == 0 ? amplitude : -amplitude;
+        }
+        return new float[][]{channel};
     }
 }

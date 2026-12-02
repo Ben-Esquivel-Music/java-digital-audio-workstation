@@ -6,6 +6,7 @@ import com.benesquivelmusic.daw.app.ui.dock.DockZone;
 import com.benesquivelmusic.daw.app.ui.dock.PanelGripHandle;
 import com.benesquivelmusic.daw.app.ui.icons.DawIcon;
 import com.benesquivelmusic.daw.app.ui.icons.IconNode;
+import com.benesquivelmusic.daw.core.audio.AudioClip;
 import com.benesquivelmusic.daw.core.midi.MidiClip;
 import com.benesquivelmusic.daw.core.midi.MidiNoteData;
 import com.benesquivelmusic.daw.core.track.Track;
@@ -54,6 +55,11 @@ public final class EditorView extends VBox implements Dockable {
 
     private static final double TOOLBAR_ICON_SIZE = 14;
 
+    static final String NOTHING_SELECTED_TEXT = "No track or clip selected";
+
+    /** A MIDI clip is not shown here (story 355 owns the MIDI editor's feed). */
+    static final String MIDI_FOCUS_TEXT = "Select an audio clip to show its waveform";
+
     /**
      * The number of beats each grid column represents. With 32 columns
      * covering 8 beats (2 bars of 4/4), each column equals a sixteenth note.
@@ -96,7 +102,7 @@ public final class EditorView extends VBox implements Dockable {
         toolBar = buildToolBar();
 
         // Placeholder for empty state
-        placeholderLabel = new Label("No track or clip selected");
+        placeholderLabel = new Label(NOTHING_SELECTED_TEXT);
         placeholderLabel.getStyleClass().add("placeholder-label");
         placeholderLabel.setGraphic(IconNode.of(DawIcon.WAVEFORM, 24));
 
@@ -154,6 +160,49 @@ public final class EditorView extends VBox implements Dockable {
             switchMode(Mode.AUDIO);
         }
         audioEditorView.setSelectedTrack(track);
+    }
+
+    /**
+     * Shows the arrangement's focused clip: an audio clip in the Audio
+     * Waveform panel, or the placeholder for a MIDI clip or for nothing.
+     * A MIDI clip is never loaded here (story 355).
+     *
+     * @param focus the focused clip, or {@link ClipFocus#NONE}
+     */
+    public void showClipFocus(ClipFocus focus) {
+        switch (focus) {
+            case ClipFocus.Audio(Track track, AudioClip clip) -> {
+                this.selectedTrack = track;
+                audioEditorView.showClip(track, clip);
+                if (currentMode != Mode.AUDIO) {
+                    switchMode(Mode.AUDIO);
+                }
+            }
+            case ClipFocus.Midi _ -> showPlaceholder(MIDI_FOCUS_TEXT);
+            case ClipFocus.Nothing _ -> showPlaceholder(NOTHING_SELECTED_TEXT);
+        }
+    }
+
+    private void showPlaceholder(String text) {
+        this.selectedTrack = null;
+        audioEditorView.showClip(null, null);
+        placeholderLabel.setText(text);
+        if (currentMode != Mode.EMPTY) {
+            switchMode(Mode.EMPTY);
+        }
+    }
+
+    /**
+     * Returns the audio clip the Audio Waveform panel shows, or {@code null}.
+     *
+     * @return the shown clip
+     */
+    public AudioClip getShownAudioClip() {
+        return audioEditorView.getShownClip();
+    }
+
+    AudioEditorView getAudioEditorView() {
+        return audioEditorView;
     }
 
     /**

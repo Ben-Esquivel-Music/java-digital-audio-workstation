@@ -11,9 +11,8 @@ import com.benesquivelmusic.daw.app.ui.theme.HardcodedColorAllowed;
 
 /**
  * Renders a clip's per-clip gain envelope as a second polyline on top of
- * the clip's waveform, with circular breakpoint handles that can be
- * hit-tested for drag-to-add / click-to-delete interaction &mdash; the
- * same interaction model as {@link AutomationLaneRenderer}.
+ * the clip's waveform, with circular breakpoint handles that
+ * {@link ClipGainEnvelopeHandler} adds, drags and deletes.
  *
  * <p>The renderer is stateless and intentionally consists of pure static
  * utility methods for coordinate conversion and hit-testing plus a single
@@ -239,36 +238,6 @@ final class ClipGainEnvelopeRenderer {
             }
         }
         return closest;
-    }
-
-    /**
-     * Inserts a new breakpoint into the envelope at the given canvas pixel
-     * position &mdash; the "drag-to-add" gesture in
-     * {@link AutomationLaneRenderer}'s interaction model.
-     *
-     * @return a new envelope with the inserted breakpoint
-     */
-    static ClipGainEnvelope addBreakpointAt(ClipGainEnvelope envelope,
-                                            double x, double y,
-                                            double clipY, double clipHeight,
-                                            double pixelsPerBeat, double scrollXBeats,
-                                            double samplesPerBeat,
-                                            double clipStartBeat, double sourceOffsetBeats,
-                                            CurveShape curve) {
-        long frame = xToFrame(x, samplesPerBeat, pixelsPerBeat, scrollXBeats,
-                clipStartBeat, sourceOffsetBeats);
-        double db = yToDb(y, clipY, clipHeight);
-        CurveShape shape = (curve == null) ? CurveShape.LINEAR : curve;
-        ClipGainEnvelope.BreakpointDb bp =
-                new ClipGainEnvelope.BreakpointDb(frame, db, shape);
-        // When seeding a brand-new envelope, derive the baseline from the
-        // click's own dB rather than hard-coding 0 dB — otherwise a user who
-        // adds the first breakpoint at, say, -12 dB would still see a
-        // phantom 0 dB anchor at frame 0 and an unexpected gain jump.
-        if (envelope == null) {
-            return new ClipGainEnvelope(List.of(bp));
-        }
-        return envelope.withBreakpoint(bp);
     }
 
     // ── Internal drawing helpers ───────────────────────────────────────────

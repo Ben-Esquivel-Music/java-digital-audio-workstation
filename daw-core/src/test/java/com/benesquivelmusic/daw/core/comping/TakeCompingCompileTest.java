@@ -279,7 +279,7 @@ class TakeCompingCompileTest {
         AudioClip comp = track.getClips().getFirst();
         undo.execute(new SplitClipAction(track, comp, 4.0));
         AudioClip secondHalf = track.getClips().getLast();
-        undo.execute(new GlueClipsAction(track, comp, secondHalf));
+        undo.execute(new GlueClipsAction(track, comp, secondHalf, 48_000.0, 120.0));
         AudioClip glued = track.getClips().getFirst();
         assertThat(trackComping.isCompOutput(glued)).isTrue();
 
@@ -301,7 +301,7 @@ class TakeCompingCompileTest {
         user.setStartBeat(4.0);
         user.setSourceOffsetBeats(4.0);
         track.addClip(user);
-        undo.execute(new GlueClipsAction(track, comp, user));
+        undo.execute(new GlueClipsAction(track, comp, user, 48_000.0, 120.0));
         AudioClip glued = track.getClips().getFirst();
         assertThat(trackComping.isCompOutput(glued)).isFalse();
 
