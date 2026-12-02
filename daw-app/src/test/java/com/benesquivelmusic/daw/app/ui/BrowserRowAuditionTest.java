@@ -3,7 +3,6 @@ package com.benesquivelmusic.daw.app.ui;
 import com.benesquivelmusic.daw.app.ui.BrowserPanel.BrowserSection;
 import com.benesquivelmusic.daw.app.ui.theme.ThemeManager;
 
-import javafx.application.Platform;
 import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
@@ -15,9 +14,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -48,32 +44,12 @@ class BrowserRowAuditionTest {
         @Override public void setOnPlaybackFinished(Runnable callback) { }
     }
 
-    private <T> T onFx(java.util.concurrent.Callable<T> action) throws Exception {
-        AtomicReference<T> ref = new AtomicReference<>();
-        AtomicReference<Exception> err = new AtomicReference<>();
-        CountDownLatch latch = new CountDownLatch(1);
-        Platform.runLater(() -> {
-            try {
-                ref.set(action.call());
-            } catch (Exception e) {
-                err.set(e);
-            } finally {
-                latch.countDown();
-            }
-        });
-        latch.await(5, TimeUnit.SECONDS);
-        if (err.get() != null) {
-            throw err.get();
-        }
-        return ref.get();
-    }
-
     @Test
     void rowAuditionButtonTogglesTheInjectedAuditioner() throws Exception {
         FakeAuditioner fake = new FakeAuditioner();
 
         // Locate the audition button on the single audio row, fire it.
-        Button auditionButton = onFx(() -> {
+        Button auditionButton = Story307TestSupport.onFx(() -> {
             BrowserPanel panel = new BrowserPanel();
             panel.setSampleAuditioner(fake);
             panel.selectSection(BrowserSection.SAMPLES);
@@ -105,7 +81,7 @@ class BrowserRowAuditionTest {
                 .isNotNull();
 
         // First click → play(kick.wav), isPlaying() == true.
-        onFx(() -> {
+        Story307TestSupport.onFx(() -> {
             auditionButton.fire();
             return null;
         });
@@ -113,7 +89,7 @@ class BrowserRowAuditionTest {
         assertThat(fake.isPlaying()).isTrue();
 
         // Second click on the same row → stop(), isPlaying() == false.
-        onFx(() -> {
+        Story307TestSupport.onFx(() -> {
             auditionButton.fire();
             return null;
         });

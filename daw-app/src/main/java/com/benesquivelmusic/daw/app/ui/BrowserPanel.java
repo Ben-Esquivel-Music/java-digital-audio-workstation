@@ -42,6 +42,8 @@ import java.util.MissingResourceException;
 import java.util.Optional;
 import java.util.ResourceBundle;
 import java.util.Set;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.logging.Logger;
 
 /**
@@ -96,6 +98,8 @@ public final class BrowserPanel extends VBox implements Dockable {
     private static final double AUDITION_ICON_SIZE = 16.0;
     private static final double INDICATOR_HEIGHT = 2.0;
 
+    private static final FileNode EMPTY_FILE_MODEL = new FileNode("File System", true, List.of());
+
     /**
      * The four browser sections. Replaces the former {@code TabPane} +
      * {@code Tab} model (story 275). Order is the tab-strip order.
@@ -113,11 +117,11 @@ public final class BrowserPanel extends VBox implements Dockable {
 
     /**
      * Immutable snapshot of one file-system node. The FILES model is
-     * captured once at construction (the panel's only disk I/O);
-     * {@link #rebuildFileTree(String)} prunes a filtered view from it so
-     * the persistent search query scopes the FILES tab too, without
-     * re-touching the disk (story 275, review S1). Package-private +
-     * {@code static} (records are implicitly static) so the pure
+     * scanned from the home folder once, on a worker thread, and handed
+     * to the FX thread; {@link #rebuildFileTree(String)} prunes a
+     * filtered view from it so the persistent search query scopes the
+     * FILES tab too, without re-touching the disk (story 275, review S1).
+     * Package-private + {@code static} (records are implicitly static) so the pure
      * {@link #buildFilteredItem} filter is unit-testable with a
      * synthetic model — no FX scene, no real I/O.
      */
@@ -136,8 +140,13 @@ public final class BrowserPanel extends VBox implements Dockable {
     private final Map<BrowserSection, Node> sectionContent = new EnumMap<>(BrowserSection.class);
 
     private final TreeView<String> fileSystemTree;
-    /** Captured-once FILES model the search query prunes (story 275, S1). */
-    private final FileNode fileModelRoot;
+    /**
+     * The FILES model the search query prunes (story 275, S1). FX-confined:
+     * empty until the home-folder scan hands its model back.
+     */
+    private FileNode fileModelRoot;
+    /** FX-confined; while true the FILES tree shows only the scanning row. */
+    private boolean scanningHome;
     private final ListView<String> samplesListView;
     private final ListView<String> presetsListView;
     private final ListView<String> projectFilesListView;
@@ -194,12 +203,26 @@ public final class BrowserPanel extends VBox implements Dockable {
 
     /**
      * Creates a new browser panel with an explicit FX-thread marshalling seam
-     * (story 289).
+     * (story 289). The FILES tree shows a scanning row until the scan of the
+     * home folder, run on a worker thread, hands its model back.
      *
      * @param fxDispatcher the FX-thread marshalling seam, or {@code null} to use
      *                     the {@link FxDispatcher#getDefault() app-scoped default}
      */
     public BrowserPanel(FxDispatcher fxDispatcher) {
+        // Read now, not on the worker: user.home can change before the scan starts.
+        Path home = Path.of(System.getProperty("user.home"));
+        this(fxDispatcher, () -> scanHome(home, File::isFile));
+    }
+
+    /**
+     * Creates a browser panel whose FILES model comes from
+     * {@code fileModelSource}, called once on the home-scan worker thread.
+     *
+     * @param fxDispatcher    the FX-thread marshalling seam, or {@code null}
+     * @param fileModelSource yields the FILES model; never called on the FX thread
+     */
+    BrowserPanel(FxDispatcher fxDispatcher, Supplier<FileNode> fileModelSource) {
         // May be null in a pure-unit context; postFx() falls back to the
         // static seam, preserving today's behaviour byte-for-byte.
         this.fxDispatcher = fxDispatcher;
@@ -236,12 +259,12 @@ public final class BrowserPanel extends VBox implements Dockable {
         searchBar.getChildren().addAll(searchIcon, searchField);
 
         // ── Files section — file-system tree ────────────────────────────────
-        // The model is captured once (the panel's only disk I/O); the
-        // visible tree is (re)built from it by rebuildFileTree so the
-        // persistent search query can prune it without re-touching the
+        // The visible tree is (re)built from the model by rebuildFileTree so
+        // the persistent search query can prune it without re-touching the
         // disk (story 275, S1 — search scoped to the active tab, FILES
         // included).
-        fileModelRoot = buildFileModel();
+        fileModelRoot = EMPTY_FILE_MODEL;
+        scanningHome = true;
         TreeItem<String> rootItem = new TreeItem<>(fileModelRoot.name());
         rootItem.setExpanded(true);
         fileSystemTree = new TreeView<>(rootItem);
@@ -345,6 +368,35 @@ public final class BrowserPanel extends VBox implements Dockable {
         selectSection(BrowserSection.FILES);
 
         LOG.fine("Browser panel created");
+        // Platform, not virtual: java.io.File calls are not Blocker-wrapped, so a cold scan would hold a carrier.
+        Thread.ofPlatform().name("daw-browser-home-scan").daemon(true)
+                .start(() -> scanAndHandBack(fileModelSource));
+    }
+
+    /**
+     * Runs on the home-scan worker. A failed scan posts the end of the
+     * scanning row before the failure leaves the thread for the default handler.
+     */
+    private void scanAndHandBack(Supplier<FileNode> fileModelSource) {
+        FileNode model;
+        try {
+            model = fileModelSource.get();
+        } catch (RuntimeException | Error failure) {
+            postFx(() -> installFileModel(EMPTY_FILE_MODEL));
+            throw failure;
+        }
+        postFx(() -> installFileModel(model));
+    }
+
+    /**
+     * Installs the scanned FILES model on the FX thread. The selection is
+     * cleared so one made on the scanning row cannot land on an audio file.
+     */
+    private void installFileModel(FileNode model) {
+        scanningHome = false;
+        fileModelRoot = model;
+        fileSystemTree.getSelectionModel().clearSelection();
+        rebuildFileTree(searchField.getText());
     }
 
     /**
@@ -748,7 +800,7 @@ public final class BrowserPanel extends VBox implements Dockable {
      * (story 275, review S1). The three {@link FilteredList}s each
      * filter their own backing data — the presets list filters the
      * presets index, never the samples index — and the FILES tree is
-     * pruned from its captured model by {@link #rebuildFileTree}.
+     * pruned from its scanned model by {@link #rebuildFileTree}.
      * Filtering all four keeps the retained query consistent so a tab
      * switch shows already-filtered results without re-typing.
      */
@@ -767,16 +819,21 @@ public final class BrowserPanel extends VBox implements Dockable {
     }
 
     /**
-     * Captures the user-home audio tree once (the panel's only disk
-     * I/O). Mirrors the previous {@code addUserHomeDirectories}
-     * traversal — one directory level deep, audio files only — but
-     * yields an immutable {@link FileNode} model the search filter can
-     * prune cheaply (story 275, S1).
+     * Scans {@code home} for the FILES model: the home folder's visible
+     * folders, each with the audio files directly inside it, and the audio
+     * files directly in the home folder — one level deep, an immutable
+     * {@link FileNode} model the search filter can prune cheaply (story
+     * 275, S1). Runs on the home-scan worker, never the FX thread.
+     *
+     * @param home   the home folder
+     * @param isFile the per-entry file check, asked only about entries
+     *               whose name is an audio file name
+     * @return the "File System" root, holding the home folder's row when
+     *         {@code home} is a directory
      */
-    private static FileNode buildFileModel() {
+    static FileNode scanHome(Path home, Predicate<File> isFile) {
         List<FileNode> rootChildren = new ArrayList<>();
-        Path userHome = Path.of(System.getProperty("user.home"));
-        File homeDir = userHome.toFile();
+        File homeDir = home.toFile();
         if (homeDir.exists() && homeDir.isDirectory()) {
             List<FileNode> homeChildren = new ArrayList<>();
             File[] children = homeDir.listFiles();
@@ -786,25 +843,33 @@ public final class BrowserPanel extends VBox implements Dockable {
                         continue;
                     }
                     if (child.isDirectory()) {
-                        List<FileNode> dirChildren = new ArrayList<>();
-                        // Audio files inside the directory (one level).
-                        File[] grandChildren = child.listFiles();
-                        if (grandChildren != null) {
-                            for (File gc : grandChildren) {
-                                if (gc.isFile() && isAudioFile(gc.getName())) {
-                                    dirChildren.add(new FileNode(gc.getName(), false, List.of()));
-                                }
-                            }
-                        }
-                        homeChildren.add(new FileNode(child.getName(), true, dirChildren));
-                    } else if (child.isFile() && isAudioFile(child.getName())) {
+                        homeChildren.add(new FileNode(child.getName(), true, audioFilesIn(child, isFile)));
+                    } else if (isAudioFileEntry(child, isFile)) {
                         homeChildren.add(new FileNode(child.getName(), false, List.of()));
                     }
                 }
             }
             rootChildren.add(new FileNode(homeDir.getName(), true, homeChildren));
         }
-        return new FileNode("File System", true, rootChildren);
+        return new FileNode(EMPTY_FILE_MODEL.name(), true, rootChildren);
+    }
+
+    private static List<FileNode> audioFilesIn(File folder, Predicate<File> isFile) {
+        List<FileNode> audioFiles = new ArrayList<>();
+        File[] entries = folder.listFiles();
+        if (entries != null) {
+            for (File entry : entries) {
+                if (isAudioFileEntry(entry, isFile)) {
+                    audioFiles.add(new FileNode(entry.getName(), false, List.of()));
+                }
+            }
+        }
+        return audioFiles;
+    }
+
+    private static boolean isAudioFileEntry(File entry, Predicate<File> isFile) {
+        // The name test first: it costs no disk lookup, and most entries fail it.
+        return isAudioFile(entry.getName()) && isFile.test(entry);
     }
 
     /**
@@ -816,6 +881,8 @@ public final class BrowserPanel extends VBox implements Dockable {
      * are visible. The "File System" root itself is never pruned, so the
      * tree never collapses to nothing and {@code resolveTreeItemPath}'s
      * root → home → … → leaf parent chain is preserved for drag-drop.
+     * While the home-folder scan runs, the root holds only the scanning
+     * row, whatever the query.
      */
     private void rebuildFileTree(String query) {
         TreeItem<String> root = fileSystemTree.getRoot();
@@ -824,6 +891,10 @@ public final class BrowserPanel extends VBox implements Dockable {
         }
         String lower = (query == null) ? "" : query.toLowerCase(Locale.ROOT);
         root.getChildren().clear();
+        if (scanningHome) {
+            root.getChildren().add(new TreeItem<>(msg("browser.files.scanning")));
+            return;
+        }
         for (FileNode child : fileModelRoot.children()) {
             TreeItem<String> item = buildFilteredItem(child, lower);
             if (item != null) {

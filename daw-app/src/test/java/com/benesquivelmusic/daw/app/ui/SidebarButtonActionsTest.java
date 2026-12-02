@@ -1,14 +1,10 @@
 package com.benesquivelmusic.daw.app.ui;
 
-import javafx.application.Platform;
 import javafx.scene.control.Button;
 import javafx.scene.layout.BorderPane;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -22,18 +18,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @ExtendWith(JavaFxToolkitExtension.class)
 class SidebarButtonActionsTest {
-
-    private void runOnFxThread(Runnable action) throws Exception {
-        CountDownLatch latch = new CountDownLatch(1);
-        Platform.runLater(() -> {
-            try {
-                action.run();
-            } finally {
-                latch.countDown();
-            }
-        });
-        latch.await(5, TimeUnit.SECONDS);
-    }
 
     // ── Home action behavior tests ──────────────────────────────────────────
 
@@ -62,7 +46,7 @@ class SidebarButtonActionsTest {
 
     @Test
     void searchActionShouldOpenBrowserPanelIfHidden() throws Exception {
-        runOnFxThread(() -> {
+        Story307TestSupport.onFx(() -> {
             BrowserPanel panel = new BrowserPanel();
             Button button = new Button("Library");
             BorderPane rootPane = new BorderPane();
@@ -79,12 +63,13 @@ class SidebarButtonActionsTest {
 
             assertThat(controller.isPanelVisible()).isTrue();
             assertThat(rootPane.getRight()).isSameAs(panel);
+            return null;
         });
     }
 
     @Test
     void searchActionShouldNotToggleIfAlreadyVisible() throws Exception {
-        runOnFxThread(() -> {
+        Story307TestSupport.onFx(() -> {
             BrowserPanel panel = new BrowserPanel();
             Button button = new Button("Library");
             BorderPane rootPane = new BorderPane();
@@ -101,15 +86,17 @@ class SidebarButtonActionsTest {
             }
 
             assertThat(controller.isPanelVisible()).isTrue();
+            return null;
         });
     }
 
     @Test
     void searchActionShouldFocusSearchField() throws Exception {
-        runOnFxThread(() -> {
+        Story307TestSupport.onFx(() -> {
             BrowserPanel panel = new BrowserPanel();
             // Verify the search field is accessible
             assertThat(panel.getSearchField()).isNotNull();
+            return null;
         });
     }
 
@@ -117,10 +104,11 @@ class SidebarButtonActionsTest {
 
     @Test
     void helpDialogShouldBeCreatable() throws Exception {
-        runOnFxThread(() -> {
+        Story307TestSupport.onFx(() -> {
             HelpDialog dialog = new HelpDialog();
             assertThat(dialog.getTitle()).isEqualTo("Help");
             assertThat(dialog.getDialogPane().getContent()).isNotNull();
+            return null;
         });
     }
 }

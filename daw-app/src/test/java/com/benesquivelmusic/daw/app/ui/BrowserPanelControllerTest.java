@@ -1,14 +1,10 @@
 package com.benesquivelmusic.daw.app.ui;
 
-import javafx.application.Platform;
 import javafx.scene.control.Button;
 import javafx.scene.layout.BorderPane;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -16,48 +12,39 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @ExtendWith(JavaFxToolkitExtension.class)
 class BrowserPanelControllerTest {
 
-    private void runOnFxThread(Runnable action) throws Exception {
-        CountDownLatch latch = new CountDownLatch(1);
-        Platform.runLater(() -> {
-            try {
-                action.run();
-            } finally {
-                latch.countDown();
-            }
-        });
-        latch.await(5, TimeUnit.SECONDS);
-    }
-
     @Test
     void shouldRejectNullBrowserPanel() throws Exception {
-        runOnFxThread(() -> {
+        Story307TestSupport.onFx(() -> {
             assertThatThrownBy(() -> new BrowserPanelController(
                     null, new Button(), new BorderPane()))
                     .isInstanceOf(NullPointerException.class);
+            return null;
         });
     }
 
     @Test
     void shouldRejectNullButton() throws Exception {
-        runOnFxThread(() -> {
+        Story307TestSupport.onFx(() -> {
             assertThatThrownBy(() -> new BrowserPanelController(
                     new BrowserPanel(), null, new BorderPane()))
                     .isInstanceOf(NullPointerException.class);
+            return null;
         });
     }
 
     @Test
     void shouldRejectNullRootPane() throws Exception {
-        runOnFxThread(() -> {
+        Story307TestSupport.onFx(() -> {
             assertThatThrownBy(() -> new BrowserPanelController(
                     new BrowserPanel(), new Button(), null))
                     .isInstanceOf(NullPointerException.class);
+            return null;
         });
     }
 
     @Test
     void shouldStartWithPanelHidden() throws Exception {
-        runOnFxThread(() -> {
+        Story307TestSupport.onFx(() -> {
             BrowserPanel panel = new BrowserPanel();
             Button button = new Button("Library");
             BorderPane rootPane = new BorderPane();
@@ -66,12 +53,13 @@ class BrowserPanelControllerTest {
 
             assertThat(controller.isPanelVisible()).isFalse();
             assertThat(rootPane.getRight()).isNull();
+            return null;
         });
     }
 
     @Test
     void shouldTogglePanelVisible() throws Exception {
-        runOnFxThread(() -> {
+        Story307TestSupport.onFx(() -> {
             BrowserPanel panel = new BrowserPanel();
             Button button = new Button("Library");
             BorderPane rootPane = new BorderPane();
@@ -82,12 +70,13 @@ class BrowserPanelControllerTest {
             controller.toggleBrowserPanel();
             assertThat(controller.isPanelVisible()).isTrue();
             assertThat(rootPane.getRight()).isSameAs(panel);
+            return null;
         });
     }
 
     @Test
     void shouldTogglePanelBackToHidden() throws Exception {
-        runOnFxThread(() -> {
+        Story307TestSupport.onFx(() -> {
             BrowserPanel panel = new BrowserPanel();
             Button button = new Button("Library");
             BorderPane rootPane = new BorderPane();
@@ -100,12 +89,13 @@ class BrowserPanelControllerTest {
 
             controller.toggleBrowserPanel();
             assertThat(controller.isPanelVisible()).isFalse();
+            return null;
         });
     }
 
     @Test
     void shouldAddActiveStyleWhenPanelVisible() throws Exception {
-        runOnFxThread(() -> {
+        Story307TestSupport.onFx(() -> {
             BrowserPanel panel = new BrowserPanel();
             Button button = new Button("Library");
             BorderPane rootPane = new BorderPane();
@@ -114,12 +104,13 @@ class BrowserPanelControllerTest {
 
             controller.toggleBrowserPanel();
             assertThat(button.getStyleClass()).contains("toolbar-button-active");
+            return null;
         });
     }
 
     @Test
     void shouldRemoveActiveStyleWhenPanelHidden() throws Exception {
-        runOnFxThread(() -> {
+        Story307TestSupport.onFx(() -> {
             BrowserPanel panel = new BrowserPanel();
             Button button = new Button("Library");
             BorderPane rootPane = new BorderPane();
@@ -127,12 +118,13 @@ class BrowserPanelControllerTest {
             controller.initialize();
 
             assertThat(button.getStyleClass()).doesNotContain("toolbar-button-active");
+            return null;
         });
     }
 
     @Test
     void shouldWireButtonOnAction() throws Exception {
-        runOnFxThread(() -> {
+        Story307TestSupport.onFx(() -> {
             BrowserPanel panel = new BrowserPanel();
             Button button = new Button("Library");
             BorderPane rootPane = new BorderPane();
@@ -140,24 +132,26 @@ class BrowserPanelControllerTest {
             controller.initialize();
 
             assertThat(button.getOnAction()).isNotNull();
+            return null;
         });
     }
 
     @Test
     void shouldReturnBrowserPanel() throws Exception {
-        runOnFxThread(() -> {
+        Story307TestSupport.onFx(() -> {
             BrowserPanel panel = new BrowserPanel();
             Button button = new Button("Library");
             BorderPane rootPane = new BorderPane();
             BrowserPanelController controller = new BrowserPanelController(panel, button, rootPane);
 
             assertThat(controller.getBrowserPanel()).isSameAs(panel);
+            return null;
         });
     }
 
     @Test
     void shouldInvokeVisibilityChangedCallbackOnToggle() throws Exception {
-        runOnFxThread(() -> {
+        Story307TestSupport.onFx(() -> {
             BrowserPanel panel = new BrowserPanel();
             Button button = new Button("Library");
             BorderPane rootPane = new BorderPane();
@@ -169,12 +163,13 @@ class BrowserPanelControllerTest {
 
             controller.toggleBrowserPanel();
             assertThat(callbackInvoked[0]).isTrue();
+            return null;
         });
     }
 
     @Test
     void shouldNotFailWithoutVisibilityChangedCallback() throws Exception {
-        runOnFxThread(() -> {
+        Story307TestSupport.onFx(() -> {
             BrowserPanel panel = new BrowserPanel();
             Button button = new Button("Library");
             BorderPane rootPane = new BorderPane();
@@ -184,6 +179,7 @@ class BrowserPanelControllerTest {
             // No callback set — should not throw
             controller.toggleBrowserPanel();
             assertThat(controller.isPanelVisible()).isTrue();
+            return null;
         });
     }
 }

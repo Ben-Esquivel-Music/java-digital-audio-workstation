@@ -232,7 +232,9 @@ class RightPaneToggleRaceTest {
             finalOpacity.set(node.getOpacity());
             finalLatch.countDown();
         });
-        finalLatch.await(2, TimeUnit.SECONDS);
+        assertThat(finalLatch.await(2, TimeUnit.SECONDS))
+                .as("the FX thread answered the final opacity read")
+                .isTrue();
         assertThat(finalOpacity.get())
                 .as("Panel opacity should reach 1.0 (fade-in Timeline must have completed)")
                 .isNotNull()
@@ -270,7 +272,9 @@ class RightPaneToggleRaceTest {
             finalOpacity.set(node.getOpacity());
             finalLatch.countDown();
         });
-        finalLatch.await(2, TimeUnit.SECONDS);
+        assertThat(finalLatch.await(2, TimeUnit.SECONDS))
+                .as("the FX thread answered the final opacity read")
+                .isTrue();
         assertThat(finalOpacity.get())
                 .as("Fading panel opacity should reach 0.0 (Timeline must have completed)")
                 .isNotNull()
