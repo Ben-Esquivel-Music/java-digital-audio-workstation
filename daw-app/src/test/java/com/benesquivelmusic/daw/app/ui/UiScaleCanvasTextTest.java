@@ -241,6 +241,58 @@ class UiScaleCanvasTextTest {
         assertThat(bars.getFirst()).isEqualTo(9);
     }
 
+    /** A 4,000,000-beat session fitted into 800 px labels bars far enough apart that no label runs into the next. */
+    @Test
+    void aFittedFourMillionBeatSessionDrawsBarLabelsThatNeverRunIntoOneAnother() throws Exception {
+        FittedRuler fitted = drawFittedSession(4_000_000, 4);
+        List<TimelineRuler.DrawnBarLabel> labels = fitted.drawn().labels();
+
+        assertThat(labels).isNotEmpty();
+        for (int i = 0; i + 1 < labels.size(); i++) {
+            double[] left = inkExtent(labels.get(i), fitted.drawn().font());
+            double[] right = inkExtent(labels.get(i + 1), fitted.drawn().font());
+            assertThat(right[0]).as("'%s' starts after '%s' ends (%s)", labels.get(i + 1).text(),
+                    labels.get(i).text(), Arrays.toString(left)).isGreaterThan(left[1]);
+        }
+    }
+
+    /** A fit whose marks lie more than 2^32 bars apart still draws, and draws labels. */
+    @Test
+    void aFitWhoseMarksLieMoreThanTwoToTheThirtyTwoBarsApartStillDrawsItsLabels() throws Exception {
+        FittedRuler fitted = drawFittedSession(1e11, 1);
+
+        assertThat(fitted.barsPerMark()).isGreaterThanOrEqualTo(0x1p32);
+        assertThat(fitted.drawn().labels()).isNotEmpty();
+    }
+
+    /** A ruler's drawn labels, and how many bars apart its marks lie. */
+    private record FittedRuler(DrawnLabels drawn, double barsPerMark) {
+    }
+
+    /** The bar labels an 800 px ruler at 100% draws for a session of {@code beats}, fitted, in n/4 time. */
+    private FittedRuler drawFittedSession(double beats, int beatsPerBar) throws Exception {
+        return Story307TestSupport.onFx(() -> {
+            appearance.setUiScale(UiScale.P100);
+            Transport transport = new Transport();
+            transport.setTimeSignature(beatsPerBar, 4);
+            ArrangementNavigator navigator = new ArrangementNavigator();
+            navigator.setViewportWidthPixels(800);
+            navigator.setTotalSessionBeats(beats);
+            navigator.fitAll();
+            TimelineRuler ruler = new TimelineRuler(transport, navigator);
+            StackPane root = new StackPane(ruler);
+            Scene scene = new Scene(root, 800, 200);
+            appearance.applyTo(scene);
+            root.applyCss();
+            root.layout();
+            ruler.setAutoScroll(false);
+            ruler.resize(800, ruler.prefHeight(-1));
+            ruler.redraw();
+            double barsPerMark = ruler.getModel().subdivisionForZoom(ruler.getPixelsPerBeat()) / beatsPerBar;
+            return new FittedRuler(new DrawnLabels(ruler.lastDrawnBarLabels(), ruler.labelFont()), barsPerMark);
+        }, 40, TimeUnit.SECONDS);
+    }
+
     /**
      * Review 2b-conformance S6 — a {@code TrackStrip}'s row height (24/28/32
      * px by density) follows the scale on a live change, and its name label is

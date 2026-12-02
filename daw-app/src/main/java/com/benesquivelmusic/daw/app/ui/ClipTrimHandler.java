@@ -56,8 +56,7 @@ final class ClipTrimHandler {
      *
      * @param pixelsPerBeat  current horizontal zoom in pixels per beat
      * @param scrollXBeats   horizontal scroll offset in beats
-     * @param scrollYPixels  vertical scroll offset in pixels
-     * @param trackHeight    uniform track-lane height in pixels
+     * @param mainLaneHeight the clip area height in pixels for a track index
      * @param tracks         the live track list
      * @param undoManager    the live undo manager
      * @param snapEnabled    whether snap-to-grid is active
@@ -72,8 +71,7 @@ final class ClipTrimHandler {
      */
     record Deps(DoubleSupplier pixelsPerBeat,
                 DoubleSupplier scrollXBeats,
-                DoubleSupplier scrollYPixels,
-                DoubleSupplier trackHeight,
+                IntToDoubleFunction mainLaneHeight,
                 Supplier<List<Track>> tracks,
                 Supplier<UndoManager> undoManager,
                 BooleanSupplier snapEnabled,
@@ -130,7 +128,7 @@ final class ClipTrimHandler {
             return null;
         }
         double laneY = deps.laneYForTrack().applyAsDouble(trackIndex);
-        if (y < laneY || y >= laneY + deps.trackHeight().getAsDouble()) {
+        if (y < laneY || y >= laneY + deps.mainLaneHeight().applyAsDouble(trackIndex)) {
             return null;
         }
         Track track = deps.tracks().get().get(trackIndex);

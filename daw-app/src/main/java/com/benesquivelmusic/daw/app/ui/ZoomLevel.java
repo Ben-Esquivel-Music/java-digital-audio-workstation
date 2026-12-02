@@ -1,5 +1,10 @@
 package com.benesquivelmusic.daw.app.ui;
 
+import com.benesquivelmusic.daw.core.project.ViewportState;
+
+import java.text.NumberFormat;
+import java.util.function.DoubleSupplier;
+
 /**
  * Manages the zoom level for an arrangement or editor view.
  *
@@ -20,17 +25,23 @@ public final class ZoomLevel {
     public static final double MAX_ZOOM = 100.0;
 
     /** Default zoom level — 100%. */
-    public static final double DEFAULT_ZOOM = 1.0;
+    public static final double DEFAULT_ZOOM = ViewportState.DEFAULT_ZOOM;
 
     /** Multiplicative factor applied on each zoom in/out step. */
     public static final double ZOOM_FACTOR = 1.25;
 
     private double level;
+    private final DoubleSupplier fitLevel;
 
     /**
      * Creates a zoom level at the default (100%) value.
      */
     public ZoomLevel() {
+        this(() -> DEFAULT_ZOOM);
+    }
+
+    ZoomLevel(DoubleSupplier fitLevel) {
+        this.fitLevel = fitLevel;
         this.level = DEFAULT_ZOOM;
     }
 
@@ -41,7 +52,8 @@ public final class ZoomLevel {
      * @param initialLevel the initial zoom level
      */
     public ZoomLevel(double initialLevel) {
-        this.level = clamp(initialLevel);
+        this();
+        setLevel(initialLevel);
     }
 
     /**
@@ -59,7 +71,12 @@ public final class ZoomLevel {
      * @param newLevel the desired zoom level
      */
     public void setLevel(double newLevel) {
-        this.level = clamp(newLevel);
+        this.level = Math.clamp(newLevel, minimum(), maximum());
+    }
+
+    /** A previously saved fit scale may come from a different window size. */
+    void restoreLevel(double savedLevel) {
+        level = savedLevel;
     }
 
     /**
@@ -90,7 +107,7 @@ public final class ZoomLevel {
      * @return whether zoom in is possible
      */
     public boolean canZoomIn() {
-        return level < MAX_ZOOM;
+        return level < maximum();
     }
 
     /**
@@ -99,7 +116,7 @@ public final class ZoomLevel {
      * @return whether zoom out is possible
      */
     public boolean canZoomOut() {
-        return level > MIN_ZOOM;
+        return level > minimum();
     }
 
     /**
@@ -108,10 +125,20 @@ public final class ZoomLevel {
      * @return formatted zoom percentage
      */
     public String toPercentageString() {
-        return String.format("%.0f%%", level * 100);
+        double percent = level * 100;
+        if (percent >= 1) {
+            return String.format("%.0f%%", percent);
+        }
+        NumberFormat format = NumberFormat.getPercentInstance();
+        format.setMaximumFractionDigits((int) Math.ceil(-Math.log10(percent)) + 2);
+        return format.format(level);
     }
 
-    private static double clamp(double value) {
-        return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
+    private double minimum() {
+        return Math.min(MIN_ZOOM, fitLevel.getAsDouble());
+    }
+
+    private double maximum() {
+        return Math.max(MAX_ZOOM, fitLevel.getAsDouble());
     }
 }

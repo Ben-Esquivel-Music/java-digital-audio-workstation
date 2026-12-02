@@ -171,6 +171,11 @@ public final class MainController {
     /** Story 288 — timeline-header HBox that hosts the arrangement dock grip. */
     @FXML private HBox arrangementTimelineHeader;
     @FXML private StackPane arrangementContentPane;
+    @FXML private VBox arrangementRulerHost;
+    @FXML private StackPane trackListHeading;
+    @FXML private ArrangementMinimap arrangementMinimap;
+    @FXML private javafx.scene.control.ScrollBar arrangementHorizontalScroll;
+    @FXML private javafx.scene.control.ScrollBar arrangementVerticalScroll;
     @FXML private Label tracksPanelHeader;
     @FXML private Label ioRoutingLabel;
     // Story 274 — status-bar cells. cpuLabel/memLabel/dskLabel are STATIC
@@ -196,7 +201,7 @@ public final class MainController {
     @FXML private HBox trackGroup;
     @FXML private HBox undoRedoGroup;
     @FXML private HBox utilityGroup;
-    @FXML private VBox trackListPanel;
+    @FXML private ArrangementTrackRows trackListPanel;
     /** Story 272 — unified Inspector drawer on the right edge of the centre BorderPane. */
     @FXML private com.benesquivelmusic.daw.app.ui.inspector.InspectorDrawer inspectorDrawer;
 
@@ -1071,6 +1076,7 @@ public final class MainController {
             repaintArrangementCanvas();
         };
         applyTracksToCanvas.run();
+        bindArrangementViewport();
         javafx.beans.InvalidationListener projectTracksListener = obs -> applyTracksToCanvas.run();
         projectVM.getTracks().addListener(projectTracksListener);
         vmDisposers.add(() -> projectVM.getTracks().removeListener(projectTracksListener));
@@ -1277,6 +1283,17 @@ public final class MainController {
             container.disableProperty().bind(projectLifecycleController.projectInstallationPendingProperty());
         }
         return container;
+    }
+
+    javafx.scene.Scene createFloatingDockScene(String panelId, Node content) {
+        javafx.scene.Scene scene = new javafx.scene.Scene(createFloatingProjectRoot(content));
+        if (DefaultWorkspaces.PANEL_ARRANGEMENT.equals(panelId)) {
+            keyboardShortcutController.registerFloatingArrangement(scene, java.util.Map.of(
+                    DawAction.ZOOM_IN, () -> viewNavigationController.zoomArrangement(1),
+                    DawAction.ZOOM_OUT, () -> viewNavigationController.zoomArrangement(-1),
+                    DawAction.ZOOM_TO_FIT, viewNavigationController::fitArrangement));
+        }
+        return scene;
     }
 
     /**
@@ -3318,6 +3335,8 @@ public final class MainController {
             // Story 035: the rebuilt strip controller keeps the freeze
             // entries of the track-list context menu.
             trackStripController.setTrackFreezeController(trackFreezeController);
+            trackStripController.setArrangementCanvas(arrangementCanvas);
+            project.getTracks().forEach(trackStripController::addTrackToUI);
         }
         applyProjectInfoLabels();
         rebuildViewModels();
@@ -3596,7 +3615,8 @@ public final class MainController {
                     @Override public TrackControlWiring trackControlWiring() {
                         return MainController.this.trackControlWiring();
                     }
-                    // The window's edit gate the MixerView reads where its intents are handled.
+                    // The window's edit gate the MixerView reads where its intents are handled,
+                    // and the arrangement navigator before each user navigation.
                     @Override public boolean projectActionsAllowed() { return MainController.this.projectActionsAllowed(); }
                     @Override public NotificationManager notifications() { return windowNotifications; }
                     @Override public com.benesquivelmusic.daw.core.mastering.MasteringChain masteringChain() {
@@ -3650,13 +3670,13 @@ public final class MainController {
                 clipboardManager, selectionModel,
                 this::syncMenuStateIfPresent,
                 this::onUndo,
-                () -> viewNavigationController.onZoomIn(),
-                () -> viewNavigationController.onZoomOut(),
+                () -> viewNavigationController.zoomArrangement(1),
+                () -> viewNavigationController.zoomArrangement(-1),
                 () -> viewNavigationController.onToggleSnap(),
                 () -> dispatchTransportCommand(new SkipBackCommand()),
                 () -> project.markDirty(),
                 () -> viewNavigationController.isSnapEnabled(),
-                () -> viewNavigationController.getZoomLevel(viewNavigationController.getActiveView()),
+                () -> viewNavigationController.arrangementNavigator().getHorizontalZoom(),
                 () -> viewNavigationController.getEditorView(),
                 // Story 322 — the live control wiring the arrangement strips bind through,
                 // and the session input the per-track input dialog preselects as a fallback.
@@ -4064,6 +4084,9 @@ public final class MainController {
     private void createKeyboardShortcutController() {
         keyboardShortcutController = new KeyboardShortcutController(keyBindingManager,
                 new KeyboardShortcutController.Host() {
+                    @Override public boolean isArrangementActive() {
+                        return viewNavigationController.isArrangementActive();
+                    }
                     // Story 315 — keyboard transport gestures ride the same
                     // command path as the toolbar buttons (§2.8).
                     @Override public TransportState transportState() { return project.getTransport().getState(); }
@@ -4580,7 +4603,7 @@ public final class MainController {
                     @Override public void onPitchShiftClip() { MainController.this.onPitchShiftClip(); }
                     @Override public boolean projectActionsAllowed() { return MainController.this.projectActionsAllowed(); }
                 },
-                this::seekToPosition);
+                this::seekToPosition, viewNavigationController.arrangementNavigator());
         arrangementCanvas = result.canvas();
         // Story 329 (D18) — each clip's body: its waveform, or Loading… while
         // the open's run still owes its source, or Offline.
@@ -4588,6 +4611,19 @@ public final class MainController {
             arrangementCanvas.setClipAudioStates(projectLifecycleController.openProjectAudio()::stateOf);
         }
         timelineRuler = result.ruler();
+        arrangementRulerHost.getChildren().add(timelineRuler);
+        timelineRuler.maxWidthProperty().bind(arrangementContentPane.widthProperty());
+        arrangementMinimap.maxWidthProperty().bind(arrangementContentPane.widthProperty());
+        // Both tile borders share the same inset. Include the live heights of
+        // every fixed row above the lanes, including the UI-scaled ruler.
+        trackListHeading.prefHeightProperty().bind(arrangementTimelineHeader.heightProperty()
+                .add(arrangementMinimap.heightProperty()).add(arrangementRulerHost.heightProperty()));
+        trackListHeading.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        trackListHeading.setMaxHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        new ArrangementViewportControls(viewNavigationController.arrangementNavigator(),
+                arrangementCanvas, timelineRuler, trackListPanel, arrangementMinimap,
+                arrangementHorizontalScroll, arrangementVerticalScroll, viewNavigationController::zoomArrangementAt,
+                viewNavigationController::reportArrangementZoom);
         clipInteractionController = result.clipInteraction();
         if (animationController != null) {
             // Story 197 — install the shared advisor so clip-drag gestures
@@ -4597,6 +4633,7 @@ public final class MainController {
                     animationController.dragVisualAdvisor());
         }
         repaintArrangementCanvas();
+        bindArrangementViewport();
         trackStripController.setArrangementCanvas(arrangementCanvas);
         animationController.setPlayheadUpdateCallback(this::tickArrangementOverlays);
         audioImportController.installArrangementCanvasDragDrop(arrangementCanvas);
@@ -4610,6 +4647,9 @@ public final class MainController {
         // dead activeView() query is dropped.
         menuBarController = new DawMenuBarController(
                 new DawMenuBarController.MenuActions() {
+                    @Override public void onZoomIn() { viewNavigationController.onZoomIn(); }
+                    @Override public void onZoomOut() { viewNavigationController.onZoomOut(); }
+                    @Override public void onZoomToFit() { viewNavigationController.onZoomToFit(); }
                     @Override public void onNewProject() { projectLifecycleController.onNewProject(); }
                     @Override public void onOpenProject() { projectLifecycleController.onOpenProject(); }
                     @Override public void onSaveProject() { projectLifecycleController.onSaveProject(); }
@@ -5795,7 +5835,7 @@ public final class MainController {
                     stage.initOwner(rootPane.getScene().getWindow());
                 }
                 detachFromParent(content);
-                javafx.scene.Scene scene = new javafx.scene.Scene(createFloatingProjectRoot(content));
+                javafx.scene.Scene scene = createFloatingDockScene(panelId, content);
                 // Apply the active theme + register for live re-theming so
                 // the floating panel inherits root-pane styling instead of
                 // showing the default JavaFX white background.
@@ -6637,9 +6677,8 @@ public final class MainController {
 
     void onHome() {
         viewNavigationController.switchView(DawView.ARRANGEMENT);
-        viewNavigationController.getZoomLevel(DawView.ARRANGEMENT).zoomToFit();
         selectionModel.clearSelection();
-        status("Home \u2014 returned to default arrangement view", DawIcon.HOME);
+        viewNavigationController.onZoomToFit();
     }
 
     void onSearch() {
@@ -6887,8 +6926,35 @@ public final class MainController {
     private void repaintArrangementCanvas() {
         if (arrangementCanvas == null || projectVM == null) return;
         arrangementCanvas.setTracks(projectVM.getTracks());
+        arrangementMinimap.setTracks(projectVM.getTracks());
         applyLoopAndRulerGrid();
         paintCanvasSelection();
+    }
+
+    private void bindArrangementViewport() {
+        if (arrangementCanvas == null) return;
+        ArrangementNavigator navigator = viewNavigationController.arrangementNavigator();
+        // Seed the playhead before restoring the saved pan. An idle transport's
+        // first pulse must not move a freshly reopened view back to beat zero.
+        double beat = project.getTransport().getPositionInBeats();
+        arrangementCanvas.setPlayheadBeat(beat);
+        navigator.restoreState(project.getViewportState(), beat);
+        DawProject currentProject = project;
+        Runnable remember = () -> currentProject.setViewportState(navigator.captureState());
+        navigator.addChangeListener(remember);
+        navigator.setOnUserNavigation(() -> {
+            // Redundant at run time: the navigator read the gate before the gesture ran.
+            // ProjectActionGateScanTest requires the read in the lambda that holds the dirty mark
+            // (INTERACTION_COMPLETENESS §2.8).
+            if (!projectActionsAllowed()) {
+                return;
+            }
+            if (!projectManager.isReadOnly()) currentProject.markDirty();
+        });
+        vmDisposers.add(() -> {
+            navigator.removeChangeListener(remember);
+            navigator.setOnUserNavigation(null);
+        });
     }
 
     /**
@@ -6937,7 +7003,10 @@ public final class MainController {
                 ? transportVM.getPlayhead()
                 : project.getTransport().getPositionInBeats();
         if (timelineRuler != null) timelineRuler.setPlayheadPositionBeats(beat);
-        if (arrangementCanvas != null) arrangementCanvas.setPlayheadBeat(beat);
+        if (arrangementCanvas != null) {
+            TransportState state = project.getTransport().getState();
+            arrangementCanvas.setTransportPlayhead(beat, state == TransportState.PLAYING || state == TransportState.RECORDING);
+        }
         applyLoopAndRulerGrid();
     }
 

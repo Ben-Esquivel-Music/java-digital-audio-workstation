@@ -69,8 +69,6 @@ final class ClipInteractionController {
      * @param undoManager      the live undo manager (swappable)
      * @param pixelsPerBeat    horizontal zoom in pixels per beat
      * @param scrollXBeats     horizontal scroll offset in beats
-     * @param scrollYPixels    vertical scroll offset in pixels
-     * @param trackHeight      uniform track-lane height in pixels
      * @param snapEnabled      whether snap-to-grid is active
      * @param gridResolution   the active grid resolution
      * @param beatsPerBar      beats per bar
@@ -99,8 +97,6 @@ final class ClipInteractionController {
                 Supplier<UndoManager> undoManager,
                 DoubleSupplier pixelsPerBeat,
                 DoubleSupplier scrollXBeats,
-                DoubleSupplier scrollYPixels,
-                DoubleSupplier trackHeight,
                 BooleanSupplier snapEnabled,
                 Supplier<GridResolution> gridResolution,
                 IntSupplier beatsPerBar,
@@ -190,8 +186,7 @@ final class ClipInteractionController {
         this.trimHandler = new ClipTrimHandler(new ClipTrimHandler.Deps(
                 deps.pixelsPerBeat(),
                 deps.scrollXBeats(),
-                deps.scrollYPixels(),
-                deps.trackHeight(),
+                canvas::mainLaneHeight,
                 deps.tracks(),
                 deps.undoManager(),
                 deps.snapEnabled(),
@@ -203,8 +198,6 @@ final class ClipInteractionController {
         this.fadeHandler = new ClipFadeHandler(new ClipFadeHandler.Deps(
                 deps.pixelsPerBeat(),
                 deps.scrollXBeats(),
-                deps.scrollYPixels(),
-                deps.trackHeight(),
                 deps.tracks(),
                 deps.undoManager(),
                 deps.snapEnabled(),
@@ -1063,7 +1056,7 @@ final class ClipInteractionController {
         List<Track> result = new java.util.ArrayList<>();
         for (int i = 0; i < deps.tracks().get().size(); i++) {
             double laneTop = canvas.computeLaneY(i);
-            double laneBottom = laneTop + deps.trackHeight().getAsDouble();
+            double laneBottom = laneTop + canvas.mainLaneHeight(i);
             if (laneTop < bottomY && laneBottom > topY) {
                 result.add(deps.tracks().get().get(i));
             }

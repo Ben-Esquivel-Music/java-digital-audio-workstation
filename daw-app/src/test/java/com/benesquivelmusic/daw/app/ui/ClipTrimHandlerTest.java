@@ -48,8 +48,7 @@ class ClipTrimHandlerTest {
         return new ClipTrimHandler(new ClipTrimHandler.Deps(
                 () -> pixelsPerBeat,
                 () -> scrollXBeats,
-                () -> scrollYPixels,
-                () -> trackHeight,
+                _ -> trackHeight,
                 () -> tracks,
                 () -> undoManager,
                 () -> snapEnabled,
@@ -136,8 +135,7 @@ class ClipTrimHandlerTest {
         ClipTrimHandler handler = new ClipTrimHandler(new ClipTrimHandler.Deps(
                 () -> pixelsPerBeat,
                 () -> scrollXBeats,
-                () -> scrollYPixels,
-                () -> trackHeight,
+                _ -> trackHeight,
                 () -> tracks,
                 () -> undoManager,
                 () -> snapEnabled,

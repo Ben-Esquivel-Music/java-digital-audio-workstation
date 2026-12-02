@@ -1,4 +1,4 @@
-package com.benesquivelmusic.daw.app.ui;
+package com.benesquivelmusic.daw.core.project;
 
 import java.util.Objects;
 
@@ -12,6 +12,10 @@ import java.util.Objects;
  */
 public final class ViewportState {
 
+    public static final double DEFAULT_ZOOM = 1.0;
+    public static final double DEFAULT_TRACK_HEIGHT = 80.0;
+    private static final ViewportState DEFAULT = new ViewportState(DEFAULT_ZOOM, DEFAULT_TRACK_HEIGHT, 0, 0);
+
     private final double horizontalZoom;
     private final double trackHeight;
     private final double scrollXBeats;
@@ -20,13 +24,19 @@ public final class ViewportState {
     /**
      * Creates a viewport state snapshot.
      *
-     * @param horizontalZoom the horizontal zoom level (from {@link ZoomLevel#getLevel()})
-     * @param trackHeight    the vertical track height in pixels (from {@link TrackHeightZoom#getTrackHeight()})
+     * @param horizontalZoom the horizontal zoom ratio relative to the default scale
+     * @param trackHeight    the base track height in pixels
      * @param scrollXBeats   the horizontal scroll offset in beats
      * @param scrollYPixels  the vertical scroll offset in pixels
      */
     public ViewportState(double horizontalZoom, double trackHeight,
                          double scrollXBeats, double scrollYPixels) {
+        if (!Double.isFinite(horizontalZoom) || horizontalZoom <= 0
+                || !Double.isFinite(trackHeight) || trackHeight <= 0
+                || !Double.isFinite(scrollXBeats) || scrollXBeats < 0
+                || !Double.isFinite(scrollYPixels) || scrollYPixels < 0) {
+            throw new IllegalArgumentException("Invalid arrangement viewport dimensions");
+        }
         this.horizontalZoom = horizontalZoom;
         this.trackHeight = trackHeight;
         this.scrollXBeats = scrollXBeats;
@@ -40,11 +50,7 @@ public final class ViewportState {
      * @return the default viewport state
      */
     public static ViewportState defaultState() {
-        return new ViewportState(
-                ZoomLevel.DEFAULT_ZOOM,
-                TrackHeightZoom.DEFAULT_TRACK_HEIGHT,
-                0.0,
-                0.0);
+        return DEFAULT;
     }
 
     /**

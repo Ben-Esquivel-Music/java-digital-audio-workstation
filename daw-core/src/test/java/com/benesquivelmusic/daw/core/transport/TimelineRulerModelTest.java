@@ -170,6 +170,13 @@ class TimelineRulerModelTest {
         assertThat(model.formatPosition(1.0)).isEqualTo("00:00:500");
     }
 
+    @Test
+    void shouldCarryARoundedLastMillisecondIntoTheMinutes() {
+        model.setDisplayMode(TimeDisplayMode.TIME);
+        // 120 BPM → 119.9992 beats = 59.9996 s
+        assertThat(model.formatPosition(119.9992)).isEqualTo("01:00:000");
+    }
+
     // ── subdivisionForZoom ──────────────────────────────────────────────────
 
     @Test
@@ -194,10 +201,12 @@ class TimelineRulerModelTest {
     }
 
     @Test
-    void shouldReturnLargestSubdivisionAtVeryLowZoom() {
-        // At 1 pixel per beat, nothing small enough → returns 4-bar block
-        double sub = model.subdivisionForZoom(1.0);
-        assertThat(sub).isCloseTo(16.0, within(1e-9));
+    void longSessionFitUsesWholeBarGroupsAndKeepsTickWorkBoundedByDisplayWidth() {
+        double pixelsPerBeat = 800.0 / 4_000_000;
+        double interval = model.subdivisionForZoom(pixelsPerBeat);
+        assertThat(interval % 4).isZero();
+        assertThat(interval * pixelsPerBeat).isBetween(40.0, 80.0);
+        assertThat(model.formatPosition(4_000_000)).isEqualTo("1000001:1:000");
     }
 
     @Test

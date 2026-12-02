@@ -103,7 +103,7 @@ public final class HelpDialog extends Dialog<Void> {
         transportGrid.add(new Label("Record:"), 0, 2);
         transportGrid.add(new Label("R"), 1, 2);
         transportGrid.add(new Label("Skip to Beginning:"), 0, 3);
-        transportGrid.add(new Label("Home"), 1, 3);
+        transportGrid.add(new Label(DawAction.SKIP_TO_START.defaultBinding().getDisplayText()), 1, 3);
         transportGrid.add(new Label("Skip Forward:"), 0, 4);
         transportGrid.add(new Label("End"), 1, 4);
         transportGrid.add(new Label("Toggle Loop:"), 0, 5);
@@ -157,11 +157,11 @@ public final class HelpDialog extends Dialog<Void> {
         navigationGrid.add(new Label("Toggle Snap:"), 0, 10);
         navigationGrid.add(new Label("Ctrl+Shift+S"), 1, 10);
         navigationGrid.add(new Label("Zoom In:"), 0, 11);
-        navigationGrid.add(new Label("Ctrl+="), 1, 11);
+        navigationGrid.add(new Label(DawAction.ZOOM_IN.defaultBinding().getDisplayText() + " or + in the arrangement"), 1, 11);
         navigationGrid.add(new Label("Zoom Out:"), 0, 12);
-        navigationGrid.add(new Label("Ctrl+-"), 1, 12);
+        navigationGrid.add(new Label(DawAction.ZOOM_OUT.defaultBinding().getDisplayText() + " or − in the arrangement"), 1, 12);
         navigationGrid.add(new Label("Zoom to Fit:"), 0, 13);
-        navigationGrid.add(new Label("Ctrl+0"), 1, 13);
+        navigationGrid.add(new Label(DawAction.ZOOM_TO_FIT.defaultBinding().getDisplayText() + " or Home in the arrangement"), 1, 13);
 
         vbox.getChildren().addAll(
                 header, new Separator(),

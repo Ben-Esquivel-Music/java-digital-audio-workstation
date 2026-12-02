@@ -113,6 +113,16 @@ public final class DawProject {
      * "no saved layouts; fall back to the Default built-in".
      */
     private String layoutJson;
+    private volatile ViewportState viewportState = ViewportState.defaultState();
+
+    public ViewportState getViewportState() {
+        return viewportState;
+    }
+
+    /** Store the view for the next save without marking the musical session as edited. */
+    public void setViewportState(ViewportState viewportState) {
+        this.viewportState = Objects.requireNonNull(viewportState);
+    }
 
     // ── Toolkit-neutral change-notification seam (story 292) ─────────────────
 

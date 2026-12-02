@@ -1,5 +1,7 @@
 package com.benesquivelmusic.daw.app.ui;
 
+import java.util.function.DoubleSupplier;
+
 /**
  * Model for the session minimap/overview bar.
  *
@@ -19,6 +21,8 @@ public final class MinimapModel {
 
     private double viewportStartFraction;
     private double viewportEndFraction;
+    private final DoubleSupplier scrollOffset;
+    private final DoubleSupplier visibleBeats;
 
     /**
      * Creates a minimap model with the given session dimensions.
@@ -27,6 +31,11 @@ public final class MinimapModel {
      * @param trackCount         the number of tracks in the session (must be &ge; 0)
      */
     public MinimapModel(double totalDurationBeats, int trackCount) {
+        this(totalDurationBeats, trackCount, null, null);
+    }
+
+    /** A live minimap projects the arrangement transform whenever its frame is drawn. */
+    MinimapModel(double totalDurationBeats, int trackCount, DoubleSupplier scrollOffset, DoubleSupplier visibleBeats) {
         if (totalDurationBeats <= 0) {
             throw new IllegalArgumentException("totalDurationBeats must be positive: " + totalDurationBeats);
         }
@@ -37,6 +46,8 @@ public final class MinimapModel {
         this.trackCount = trackCount;
         this.viewportStartFraction = 0.0;
         this.viewportEndFraction = 1.0;
+        this.scrollOffset = scrollOffset;
+        this.visibleBeats = visibleBeats;
     }
 
     /**
@@ -88,7 +99,7 @@ public final class MinimapModel {
      * @return viewport start fraction
      */
     public double getViewportStartFraction() {
-        return viewportStartFraction;
+        return scrollOffset == null ? viewportStartFraction : clampFraction(scrollOffset.getAsDouble() / totalDurationBeats);
     }
 
     /**
@@ -98,7 +109,8 @@ public final class MinimapModel {
      * @return viewport end fraction
      */
     public double getViewportEndFraction() {
-        return viewportEndFraction;
+        return visibleBeats == null ? viewportEndFraction
+                : clampFraction((scrollOffset.getAsDouble() + visibleBeats.getAsDouble()) / totalDurationBeats);
     }
 
     /**
@@ -107,7 +119,7 @@ public final class MinimapModel {
      * @return viewport width fraction in {@code (0, 1]}
      */
     public double getViewportWidthFraction() {
-        return viewportEndFraction - viewportStartFraction;
+        return getViewportEndFraction() - getViewportStartFraction();
     }
 
     /**

@@ -278,7 +278,7 @@ class UiScaleLayoutTest {
     /**
      * Review 2b-java B1 — a press anywhere in the transport scroller (a
      * label, the bar's background, its scroll bar) never moves the keyboard
-     * focus to the scroller, so Space, Home and End still reach the window's
+     * focus to the scroller, so Space, Shortcut+Home and End still reach the window's
      * Play/Pause and Skip to Start/End accelerators (the real
      * {@link KeyboardShortcutController} registrations) afterwards.
      */
@@ -314,15 +314,19 @@ class UiScaleLayoutTest {
                 press(target.getValue(), MouseButton.PRIMARY);
                 for (KeyCode code : List.of(KeyCode.SPACE, KeyCode.HOME, KeyCode.END)) {
                     Node owner = scene.getFocusOwner();
-                    Event.fireEvent(owner == null ? window.root : owner,
-                            new KeyEvent(KeyEvent.KEY_PRESSED, "", "", code, false, false, false, false));
+                    boolean shortcut = code == KeyCode.HOME;
+                    KeyEvent key = new KeyEvent(KeyEvent.KEY_PRESSED, "", "", code, false, shortcut, false, false);
+                    if (shortcut && !key.isShortcutDown()) {
+                        key = new KeyEvent(KeyEvent.KEY_PRESSED, "", "", code, false, false, false, true);
+                    }
+                    Event.fireEvent(owner == null ? window.root : owner, key);
                 }
                 if (scroller.isFocused()) {
                     problems.add("a press on the " + target.getKey() + " focused the transport scroller");
                 }
                 if (!calls.equals(List.of("onPlay", "onSkipBack", "onSkipForward"))) {
                     problems.add("after a press on the " + target.getKey()
-                            + " Space/Home/End ran " + calls + " (focus owner " + scene.getFocusOwner() + ")");
+                            + " Space/Shortcut+Home/End ran " + calls + " (focus owner " + scene.getFocusOwner() + ")");
                 }
             }
             return problems;

@@ -151,7 +151,12 @@ public final class TimelineRulerModel {
                 return sub;
             }
         }
-        return subdivisions[0];
+        double interval = subdivisions[0];
+        while (pixelsPerBeat > 0 && interval * pixelsPerBeat < MIN_PIXELS_BETWEEN_MARKS
+                && interval <= Double.MAX_VALUE / 2) {
+            interval *= 2;
+        }
+        return interval;
     }
 
     /** Returns the backing transport. */
@@ -163,10 +168,10 @@ public final class TimelineRulerModel {
 
     private String formatBarsBeatsTicks(double positionInBeats) {
         int beatsPerBar = transport.getTimeSignatureNumerator();
-        int totalTicks = (int) Math.round(positionInBeats * TICKS_PER_BEAT);
+        long totalTicks = Math.round(positionInBeats * TICKS_PER_BEAT);
         int ticksPerBar = beatsPerBar * TICKS_PER_BEAT;
-        int bar = totalTicks / ticksPerBar + 1;
-        int remaining = totalTicks % ticksPerBar;
+        long bar = totalTicks / ticksPerBar + 1;
+        int remaining = (int) (totalTicks % ticksPerBar);
         int beat = remaining / TICKS_PER_BEAT + 1;
         int ticks = remaining % TICKS_PER_BEAT;
         return String.format("%d:%d:%03d", bar, beat, ticks);
@@ -174,13 +179,17 @@ public final class TimelineRulerModel {
 
     private String formatTime(double positionInBeats) {
         double totalSeconds = beatsToSeconds(positionInBeats);
-        int minutes = (int) (totalSeconds / 60);
+        long minutes = (long) (totalSeconds / 60);
         double remainder = totalSeconds - minutes * 60.0;
         int secs = (int) remainder;
         int ms = (int) Math.round((remainder - secs) * 1000);
         if (ms >= 1000) {
             ms -= 1000;
             secs += 1;
+        }
+        if (secs >= 60) {
+            secs -= 60;
+            minutes += 1;
         }
         return String.format("%02d:%02d:%03d", minutes, secs, ms);
     }

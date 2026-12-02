@@ -1,13 +1,13 @@
 ---
 name: java26-setup
-description: Install the latest Adoptium Temurin JDK 26 build from GitHub releases. Use when the environment lacks Java 26, when `java -version` reports an older JDK, or when Maven compilation fails because release 26 is not supported.
+description: Install Adoptium Temurin JDK 26 for a checkout or build that explicitly requires Java 26. The current DAW build targets Java 27.
 argument-hint: (no arguments required)
 allowed-tools: Bash
 ---
 
 # Java 26 Setup: Install Adoptium Temurin JDK 26
 
-Install the latest Adoptium Temurin JDK 26 early-access build so Maven can compile and test this project.
+Use this procedure for a checkout or build that explicitly targets Java 26.
 
 ## When to Use
 

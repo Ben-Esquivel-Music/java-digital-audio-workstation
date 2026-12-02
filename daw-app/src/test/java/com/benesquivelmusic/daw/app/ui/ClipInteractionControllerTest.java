@@ -45,7 +45,6 @@ class ClipInteractionControllerTest {
     private EditTool activeTool;
     private double pixelsPerBeat;
     private double scrollXBeats;
-    private double scrollYPixels;
     private double trackHeight;
     private int refreshCount;
 
@@ -63,7 +62,6 @@ class ClipInteractionControllerTest {
         activeTool = EditTool.POINTER;
         pixelsPerBeat = 40.0;
         scrollXBeats = 0.0;
-        scrollYPixels = 0.0;
         trackHeight = 80.0;
         refreshCount = 0;
         seekedPosition = -1.0;
@@ -84,8 +82,6 @@ class ClipInteractionControllerTest {
                 () -> undoManager,
                 () -> pixelsPerBeat,
                 () -> scrollXBeats,
-                () -> scrollYPixels,
-                () -> trackHeight,
                 () -> snapEnabled,
                 () -> GridResolution.QUARTER,
                 () -> 4,

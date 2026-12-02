@@ -2,8 +2,6 @@ package com.benesquivelmusic.daw.app.ui;
 
 import com.benesquivelmusic.daw.app.ui.BrowserPanel.BrowserSection;
 
-import javafx.application.Platform;
-
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -11,50 +9,21 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 @ExtendWith(JavaFxToolkitExtension.class)
 class BrowserPanelTest {
 
-    private BrowserPanel createOnFxThread() throws Exception {
-        AtomicReference<BrowserPanel> ref = new AtomicReference<>();
-        CountDownLatch latch = new CountDownLatch(1);
-        Platform.runLater(() -> {
-            try {
-                ref.set(new BrowserPanel());
-            } finally {
-                latch.countDown();
-            }
-        });
-        latch.await(5, TimeUnit.SECONDS);
-        return ref.get();
-    }
-
-    private void runOnFxThread(Runnable action) throws Exception {
-        CountDownLatch latch = new CountDownLatch(1);
-        Platform.runLater(() -> {
-            try {
-                action.run();
-            } finally {
-                latch.countDown();
-            }
-        });
-        latch.await(5, TimeUnit.SECONDS);
-    }
-
     @Test
     void shouldHaveBrowserPanelStyleClass() throws Exception {
-        BrowserPanel panel = createOnFxThread();
+        BrowserPanel panel = Story307TestSupport.onFx(() -> new BrowserPanel());
         assertThat(panel.getStyleClass()).contains("browser-panel");
     }
 
     @Test
     void shouldHaveSearchField() throws Exception {
-        BrowserPanel panel = createOnFxThread();
+        BrowserPanel panel = Story307TestSupport.onFx(() -> new BrowserPanel());
         assertThat(panel.getSearchField()).isNotNull();
         // story 275 — persistent search; placeholder comes from the
         // resource bundle (browser.search.placeholder), no longer the
@@ -79,22 +48,23 @@ class BrowserPanelTest {
 
     @Test
     void shouldDefaultToFilesSection() throws Exception {
-        BrowserPanel panel = createOnFxThread();
+        BrowserPanel panel = Story307TestSupport.onFx(() -> new BrowserPanel());
         assertThat(panel.getActiveSection()).isEqualTo(BrowserSection.FILES);
     }
 
     @Test
     void shouldSwitchActiveSection() throws Exception {
-        BrowserPanel panel = createOnFxThread();
-        runOnFxThread(() -> {
+        BrowserPanel panel = Story307TestSupport.onFx(() -> new BrowserPanel());
+        Story307TestSupport.onFx(() -> {
             panel.selectSection(BrowserSection.PRESETS);
             assertThat(panel.getActiveSection()).isEqualTo(BrowserSection.PRESETS);
+            return null;
         });
     }
 
     @Test
     void shouldHaveFileSystemTree() throws Exception {
-        BrowserPanel panel = createOnFxThread();
+        BrowserPanel panel = Story307TestSupport.onFx(() -> new BrowserPanel());
         assertThat(panel.getFileSystemTree()).isNotNull();
         assertThat(panel.getFileSystemTree().getRoot()).isNotNull();
         assertThat(panel.getFileSystemTree().getRoot().getValue()).isEqualTo("File System");
@@ -102,79 +72,84 @@ class BrowserPanelTest {
 
     @Test
     void shouldHaveSamplesListView() throws Exception {
-        BrowserPanel panel = createOnFxThread();
+        BrowserPanel panel = Story307TestSupport.onFx(() -> new BrowserPanel());
         assertThat(panel.getSamplesListView()).isNotNull();
     }
 
     @Test
     void shouldHavePresetsListView() throws Exception {
-        BrowserPanel panel = createOnFxThread();
+        BrowserPanel panel = Story307TestSupport.onFx(() -> new BrowserPanel());
         assertThat(panel.getPresetsListView()).isNotNull();
     }
 
     @Test
     void shouldHaveProjectFilesListView() throws Exception {
-        BrowserPanel panel = createOnFxThread();
+        BrowserPanel panel = Story307TestSupport.onFx(() -> new BrowserPanel());
         assertThat(panel.getProjectFilesListView()).isNotNull();
     }
 
     @Test
     void shouldAddAndClearSamples() throws Exception {
-        BrowserPanel panel = createOnFxThread();
-        runOnFxThread(() -> {
+        BrowserPanel panel = Story307TestSupport.onFx(() -> new BrowserPanel());
+        Story307TestSupport.onFx(() -> {
             panel.addSamples(List.of("kick.wav", "snare.wav", "hihat.flac"));
             assertThat(panel.getSamplesListView().getItems()).hasSize(3);
 
             panel.clearSamples();
             assertThat(panel.getSamplesListView().getItems()).isEmpty();
+            return null;
         });
     }
 
     @Test
     void shouldAddAndClearPresets() throws Exception {
-        BrowserPanel panel = createOnFxThread();
-        runOnFxThread(() -> {
+        BrowserPanel panel = Story307TestSupport.onFx(() -> new BrowserPanel());
+        Story307TestSupport.onFx(() -> {
             panel.addPresets(List.of("Init Patch", "Lead Synth"));
             assertThat(panel.getPresetsListView().getItems()).hasSize(2);
 
             panel.clearPresets();
             assertThat(panel.getPresetsListView().getItems()).isEmpty();
+            return null;
         });
     }
 
     @Test
     void shouldAddAndClearProjectFiles() throws Exception {
-        BrowserPanel panel = createOnFxThread();
-        runOnFxThread(() -> {
+        BrowserPanel panel = Story307TestSupport.onFx(() -> new BrowserPanel());
+        Story307TestSupport.onFx(() -> {
             panel.addProjectFiles(List.of("vocals.wav", "bass.mp3"));
             assertThat(panel.getProjectFilesListView().getItems()).hasSize(2);
 
             panel.clearProjectFiles();
             assertThat(panel.getProjectFilesListView().getItems()).isEmpty();
+            return null;
         });
     }
 
     @Test
     void shouldFilterSamplesBySearchText() throws Exception {
-        BrowserPanel panel = createOnFxThread();
-        runOnFxThread(() -> {
+        BrowserPanel panel = Story307TestSupport.onFx(() -> new BrowserPanel());
+        Story307TestSupport.onFx(() -> {
             panel.addSamples(List.of("kick.wav", "snare.wav", "hihat.flac", "kick_hard.wav"));
             panel.getSearchField().setText("kick");
             assertThat(panel.getSamplesListView().getItems()).hasSize(2);
             assertThat(panel.getSamplesListView().getItems()).allMatch(item -> item.contains("kick"));
+            return null;
         });
     }
 
     @Test
     void shouldClearFilterWhenSearchTextCleared() throws Exception {
-        BrowserPanel panel = createOnFxThread();
-        runOnFxThread(() -> {
+        BrowserPanel panel = Story307TestSupport.onFx(() -> new BrowserPanel());
+        Story307TestSupport.onFx(() -> {
             panel.addSamples(List.of("kick.wav", "snare.wav", "hihat.flac"));
             panel.getSearchField().setText("kick");
             assertThat(panel.getSamplesListView().getItems()).hasSize(1);
 
             panel.getSearchField().setText("");
             assertThat(panel.getSamplesListView().getItems()).hasSize(3);
+            return null;
         });
     }
 
@@ -222,15 +197,15 @@ class BrowserPanelTest {
 
     @Test
     void shouldExposeAuditionerSeam() throws Exception {
-        BrowserPanel panel = createOnFxThread();
+        BrowserPanel panel = Story307TestSupport.onFx(() -> new BrowserPanel());
         // No auditioner by default — the per-row buttons render :disabled.
         assertThat(panel.getSampleAuditioner()).isEmpty();
     }
 
     @Test
     void shouldAcceptInjectedAuditioner() throws Exception {
-        BrowserPanel panel = createOnFxThread();
-        runOnFxThread(() -> {
+        BrowserPanel panel = Story307TestSupport.onFx(() -> new BrowserPanel());
+        Story307TestSupport.onFx(() -> {
             SampleAuditioner fake = new SampleAuditioner() {
                 @Override public void play(java.nio.file.Path file) { }
                 @Override public void stop() { }
@@ -239,6 +214,7 @@ class BrowserPanelTest {
             };
             panel.setSampleAuditioner(fake);
             assertThat(panel.getSampleAuditioner()).containsSame(fake);
+            return null;
         });
     }
 }

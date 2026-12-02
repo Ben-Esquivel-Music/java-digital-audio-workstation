@@ -1,333 +1,454 @@
 package com.benesquivelmusic.daw.app.ui;
 
-import java.util.Objects;
+import com.benesquivelmusic.daw.core.project.ViewportState;
 
-/**
- * Coordinates zoom, scroll, and minimap state for the arrangement view.
- *
- * <p>This navigator is the central point for handling all navigation
- * interactions in the arrangement:</p>
- * <ul>
- *   <li><b>Horizontal zoom</b> — Ctrl+scroll or pinch gesture (zoom centered
- *       at the mouse cursor position)</li>
- *   <li><b>Vertical zoom</b> — Alt+scroll (changes track height)</li>
- *   <li><b>Keyboard zoom</b> — +/- keys and Ctrl+0 (fit all)</li>
- *   <li><b>Minimap navigation</b> — click or drag on the minimap overview</li>
- * </ul>
- *
- * <p>The navigator owns the {@link ZoomLevel}, {@link TrackHeightZoom},
- * {@link ScrollPosition}, and {@link MinimapModel} instances and keeps
- * them synchronized. It can produce a {@link ViewportState} snapshot for
- * project persistence and restore from one.</p>
- */
+import java.util.Arrays;
+import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BooleanSupplier;
+
+/** The arrangement's coordinate system, shared by drawing, hit-testing and navigation. */
 public final class ArrangementNavigator {
 
-    /** Default total session duration in beats (e.g. 128 beats = 32 bars of 4/4). */
     static final double DEFAULT_SESSION_BEATS = 128.0;
-
-    /** Base pixels-per-beat at zoom 1.0, matching {@link TimelineRuler}. */
     static final double BASE_PIXELS_PER_BEAT = 40.0;
 
-    private final ZoomLevel horizontalZoom;
-    private final TrackHeightZoom verticalZoom;
-    private final ScrollPosition scrollPosition;
-    private final MinimapModel minimapModel;
+    private final ZoomLevel horizontalZoom = new ZoomLevel(this::fitLevel);
+    private final TrackHeightZoom verticalZoom = new TrackHeightZoom();
+    private final ScrollPosition scrollPosition = new ScrollPosition();
+    private final MinimapModel minimapModel = new MinimapModel(DEFAULT_SESSION_BEATS, 0,
+            this::getScrollXBeats, this::getVisibleBeats);
+    private final CopyOnWriteArrayList<Runnable> listeners = new CopyOnWriteArrayList<>();
+    private final BooleanSupplier userNavigationAllowed;
 
-    private double viewportWidthPixels;
-    private int trackCount;
+    private double viewportWidth;
+    private double viewportHeight;
+    private double sessionEndBeats = DEFAULT_SESSION_BEATS;
+    private double playheadExtent;
+    private double[] rowExtras = {};
+    private double[] headerHeightOverrides = {};
+    private double[] rowOffsets = {0};
+    private double indexedTrackHeight = TrackHeightZoom.DEFAULT_TRACK_HEIGHT;
+    private boolean fittingWidth;
+    private Runnable onUserNavigation;
 
-    /**
-     * Creates an arrangement navigator with default state.
-     */
     public ArrangementNavigator() {
-        this.horizontalZoom = new ZoomLevel();
-        this.verticalZoom = new TrackHeightZoom();
-        this.scrollPosition = new ScrollPosition();
-        this.minimapModel = new MinimapModel(DEFAULT_SESSION_BEATS, 0);
-        this.viewportWidthPixels = 0.0;
-        this.trackCount = 0;
+        this(() -> true);
     }
 
-    /**
-     * Returns the horizontal zoom model.
-     *
-     * @return the horizontal zoom level
-     */
+    /** @param userNavigationAllowed the window's edit gate, read before each user gesture */
+    public ArrangementNavigator(BooleanSupplier userNavigationAllowed) {
+        this.userNavigationAllowed = Objects.requireNonNull(userNavigationAllowed);
+        updateBounds();
+    }
+
     public ZoomLevel getHorizontalZoom() {
         return horizontalZoom;
     }
 
-    /**
-     * Returns the vertical zoom (track height) model.
-     *
-     * @return the track height zoom
-     */
     public TrackHeightZoom getVerticalZoom() {
         return verticalZoom;
     }
 
-    /**
-     * Returns the scroll position model.
-     *
-     * @return the scroll position
-     */
     public ScrollPosition getScrollPosition() {
         return scrollPosition;
     }
 
-    /**
-     * Returns the minimap model.
-     *
-     * @return the minimap model
-     */
     public MinimapModel getMinimapModel() {
         return minimapModel;
     }
 
-    /**
-     * Updates the viewport width (the visible arrangement area width in pixels).
-     * This is needed to compute the visible beat range and minimap viewport.
-     *
-     * @param widthPixels the viewport width in pixels
-     */
-    public void setViewportWidthPixels(double widthPixels) {
-        this.viewportWidthPixels = Math.max(0.0, widthPixels);
-        syncMinimap();
+    public void addChangeListener(Runnable listener) {
+        listeners.add(Objects.requireNonNull(listener));
+    }
+
+    public void removeChangeListener(Runnable listener) {
+        listeners.remove(listener);
+    }
+
+    /** Observe a user's change to the saved view independently of resize, restore and transport follow. */
+    public void setOnUserNavigation(Runnable listener) {
+        onUserNavigation = listener;
     }
 
     /**
-     * Updates the total session duration in beats. This updates scroll bounds
-     * and the minimap.
+     * Run a user's gesture unless the edit gate refuses it, so a refused gesture neither moves the view
+     * nor reaches the saved viewport. Resize, restore and transport follow do not pass through here.
      *
-     * @param totalBeats the total session duration in beats (must be &gt; 0)
+     * @return whether the gesture ran
      */
-    public void setTotalSessionBeats(double totalBeats) {
-        if (totalBeats <= 0) {
-            throw new IllegalArgumentException("totalBeats must be positive: " + totalBeats);
+    public boolean userNavigation(Runnable gesture) {
+        if (!userNavigationAllowed.getAsBoolean()) {
+            return false;
         }
-        minimapModel.setTotalDurationBeats(totalBeats);
-        updateScrollBounds();
-        syncMinimap();
-    }
-
-    /**
-     * Updates the track count. This updates the vertical scroll bounds
-     * and the minimap.
-     *
-     * @param count the number of tracks (must be &ge; 0)
-     */
-    public void setTrackCount(int count) {
-        if (count < 0) {
-            throw new IllegalArgumentException("trackCount must be non-negative: " + count);
+        ViewportState before = captureState();
+        gesture.run();
+        if (onUserNavigation != null && !before.equals(captureState())) {
+            onUserNavigation.run();
         }
-        this.trackCount = count;
-        minimapModel.setTrackCount(count);
-        updateVerticalScrollBounds();
+        return true;
     }
 
-    // ── Horizontal zoom ────────────────────────────────────────────────────
+    public void setViewportWidthPixels(double width) {
+        setViewportSize(width, viewportHeight);
+    }
 
-    /**
-     * Zooms horizontally, centered at the given cursor position within the
-     * viewport. The content under the cursor stays fixed while surrounding
-     * content expands or contracts.
-     *
-     * @param steps           number of zoom steps (positive = zoom in, negative = zoom out)
-     * @param cursorXPixels   the cursor X position in viewport pixels
-     */
-    public void zoomHorizontalAt(int steps, double cursorXPixels) {
-        if (steps == 0) {
+    public void setViewportSize(double width, double height) {
+        if (!Double.isFinite(width) || !Double.isFinite(height)) {
+            throw new IllegalArgumentException("Viewport size must be finite");
+        }
+        width = Math.max(0, width);
+        height = Math.max(0, height);
+        if (viewportWidth == width && viewportHeight == height) {
             return;
         }
-
-        double pixelsPerBeat = currentPixelsPerBeat();
-        double cursorBeat = scrollPosition.getHorizontalOffsetBeats()
-                + cursorXPixels / pixelsPerBeat;
-
-        for (int i = 0; i < Math.abs(steps); i++) {
-            if (steps > 0) {
-                horizontalZoom.zoomIn();
-            } else {
-                horizontalZoom.zoomOut();
-            }
+        viewportWidth = width;
+        viewportHeight = height;
+        applyFittedZoom();
+        if (playheadExtent > 0) {
+            // A saved pan into post-roll must also fit once JavaFX supplies the new width.
+            playheadExtent = Math.max(playheadExtent, scrollPosition.selectedHorizontalBeats() + getVisibleBeats());
+            minimapModel.setTotalDurationBeats(Math.max(sessionEndBeats, playheadExtent));
         }
-
-        double newPixelsPerBeat = currentPixelsPerBeat();
-        double newScrollOffset = cursorBeat - cursorXPixels / newPixelsPerBeat;
-        scrollPosition.setMaxHorizontalBeats(computeMaxHorizontalScroll());
-        scrollPosition.setHorizontalOffsetBeats(newScrollOffset);
-        syncMinimap();
+        updateBounds();
+        notifyChanged();
     }
 
-    /**
-     * Zooms horizontally without a cursor position (e.g. keyboard shortcuts).
-     * The zoom is centered on the current viewport center.
-     *
-     * @param steps number of zoom steps (positive = zoom in, negative = zoom out)
-     */
-    public void zoomHorizontal(int steps) {
-        zoomHorizontalAt(steps, viewportWidthPixels / 2.0);
+    public double getViewportHeight() {
+        return viewportHeight;
     }
 
-    // ── Vertical zoom ──────────────────────────────────────────────────────
-
-    /**
-     * Zooms vertically (changes track height) by the given number of steps.
-     *
-     * @param steps number of zoom steps (positive = zoom in / taller, negative = zoom out / shorter)
-     */
-    public void zoomVertical(int steps) {
-        for (int i = 0; i < Math.abs(steps); i++) {
-            if (steps > 0) {
-                verticalZoom.zoomIn();
-            } else {
-                verticalZoom.zoomOut();
-            }
+    public void setTrackCount(int count) {
+        if (count < 0) {
+            throw new IllegalArgumentException("Track count must be non-negative");
         }
-        updateVerticalScrollBounds();
+        if (count != rowExtras.length) {
+            setContentExtent(sessionEndBeats, Arrays.copyOf(rowExtras, count),
+                    Arrays.copyOf(headerHeightOverrides, count));
+        }
     }
 
-    // ── Keyboard zoom actions ──────────────────────────────────────────────
-
-    /**
-     * Handles a "zoom in" keyboard shortcut (+ key).
-     */
-    public void keyboardZoomIn() {
-        zoomHorizontal(1);
+    public void setTotalSessionBeats(double beats) {
+        setContentExtent(beats, rowExtras, headerHeightOverrides);
     }
 
-    /**
-     * Handles a "zoom out" keyboard shortcut (- key).
-     */
-    public void keyboardZoomOut() {
-        zoomHorizontal(-1);
+    /** Replace the session duration and per-row additional heights together. */
+    public void setContentExtent(double beats, double[] extraRowHeights) {
+        setContentExtent(beats, extraRowHeights, new double[extraRowHeights.length]);
     }
 
-    /**
-     * Handles the "fit all" keyboard shortcut (Ctrl+0).
-     * Resets zoom and scroll to show the entire session.
-     */
-    public void fitAll() {
-        horizontalZoom.zoomToFit();
-        verticalZoom.resetToDefault();
-        scrollPosition.reset();
-        updateScrollBounds();
-        syncMinimap();
+    void setContentExtent(double beats, double[] extraRowHeights, double[] headerOverrides) {
+        if (!Double.isFinite(beats) || beats <= 0) {
+            throw new IllegalArgumentException("Session duration must be positive and finite");
+        }
+        if (extraRowHeights.length != headerOverrides.length) {
+            throw new IllegalArgumentException("Each row requires a header height and a sublane height");
+        }
+        boolean rowsChanged = !Arrays.equals(rowExtras, extraRowHeights)
+                || !Arrays.equals(headerHeightOverrides, headerOverrides);
+        if (!rowsChanged && sessionEndBeats == beats) {
+            return;
+        }
+        if (rowsChanged) {
+            double previousHeight = getContentHeight();
+            for (int i = 0; i < extraRowHeights.length; i++) {
+                double extra = extraRowHeights[i];
+                if (!Double.isFinite(extra) || extra < 0) {
+                    throw new IllegalArgumentException("Extra row height must be non-negative and finite");
+                }
+                double override = headerOverrides[i];
+                if (!Double.isFinite(override) || override < 0) {
+                    throw new IllegalArgumentException("Header height override must be non-negative and finite");
+                }
+            }
+            rowExtras = extraRowHeights.clone();
+            headerHeightOverrides = headerOverrides.clone();
+            rowOffsets = new double[rowExtras.length + 1];
+            indexRowOffsets();
+            minimapModel.setTrackCount(rowExtras.length);
+            clampAfterRowShrink(previousHeight);
+        }
+        sessionEndBeats = beats;
+        extentChanged();
     }
 
-    // ── Minimap navigation ─────────────────────────────────────────────────
-
-    /**
-     * Navigates the arrangement to center the viewport at the given
-     * normalized position on the minimap.
-     *
-     * @param clickFraction the normalized click position in {@code [0, 1]}
-     */
-    public void navigateToMinimapPosition(double clickFraction) {
-        double scrollBeats = minimapModel.clickToScrollOffset(clickFraction);
-        scrollPosition.setHorizontalOffsetBeats(scrollBeats);
-        syncMinimap();
+    /** Release transport headroom on return to the arrangement and respect an explicit fit while parked. */
+    void updatePlayheadExtent(double beat, boolean following) {
+        if (beat <= sessionEndBeats) {
+            clearPlayheadExtent();
+        } else if (following || !fittingWidth) {
+            ensurePlayheadExtent(beat);
+        }
     }
 
-    /**
-     * Applies a drag delta from the minimap to scroll the arrangement.
-     *
-     * @param deltaFraction the drag delta as a fraction of the minimap width
-     */
-    public void applyMinimapDrag(double deltaFraction) {
-        double deltaBeats = minimapModel.dragToScrollDelta(deltaFraction);
-        scrollPosition.scrollHorizontal(deltaBeats);
-        syncMinimap();
+    /** Reserve space ahead of a transport position beyond the arrangement. */
+    public void ensurePlayheadExtent(double beat) {
+        double visible = getVisibleBeats();
+        if (!Double.isFinite(beat) || beat < sessionEndBeats || visible <= 0
+                || beat + visible <= playheadExtent) {
+            return;
+        }
+        fittingWidth = false;
+        // A second page of headroom avoids changing the overview scale on each playhead pulse.
+        playheadExtent = beat + 2 * visible;
+        extentChanged();
     }
 
-    // ── Viewport state persistence ─────────────────────────────────────────
-
-    /**
-     * Captures the current viewport state for project persistence.
-     *
-     * @return an immutable snapshot of the current viewport state
-     */
-    public ViewportState captureState() {
-        return new ViewportState(
-                horizontalZoom.getLevel(),
-                verticalZoom.getTrackHeight(),
-                scrollPosition.getHorizontalOffsetBeats(),
-                scrollPosition.getVerticalOffsetPixels());
+    /** Discard the extra transport-follow range and clamp scrolling to the musical content. */
+    public void clearPlayheadExtent() {
+        if (playheadExtent > 0) {
+            playheadExtent = 0;
+            extentChanged();
+        }
     }
 
-    /**
-     * Restores the viewport from a previously captured state.
-     *
-     * @param state the viewport state to restore (must not be null)
-     */
-    public void restoreState(ViewportState state) {
-        Objects.requireNonNull(state, "state must not be null");
-        horizontalZoom.setLevel(state.getHorizontalZoom());
-        verticalZoom.setTrackHeight(state.getTrackHeight());
-        updateScrollBounds();
-        scrollPosition.setHorizontalOffsetBeats(state.getScrollXBeats());
-        scrollPosition.setVerticalOffsetPixels(state.getScrollYPixels());
-        syncMinimap();
+    public double getContentHeight() {
+        return contentY(rowExtras.length);
     }
 
-    // ── Status display ─────────────────────────────────────────────────────
-
-    /**
-     * Returns the horizontal zoom level as a percentage string for the
-     * status bar (e.g. "125%").
-     *
-     * @return the formatted zoom percentage
-     */
-    public String getZoomPercentageString() {
-        return horizontalZoom.toPercentageString();
-    }
-
-    /**
-     * Returns the current pixels-per-beat scale (for use by the timeline
-     * ruler and track rendering).
-     *
-     * @return pixels per beat at the current zoom level
-     */
     public double currentPixelsPerBeat() {
         return BASE_PIXELS_PER_BEAT * horizontalZoom.getLevel();
     }
 
-    /**
-     * Returns the number of beats currently visible in the viewport.
-     *
-     * @return visible beats
-     */
     public double getVisibleBeats() {
-        double ppb = currentPixelsPerBeat();
-        if (ppb <= 0) {
-            return 0.0;
+        return viewportWidth / currentPixelsPerBeat();
+    }
+
+    public double getTrackHeight() {
+        return verticalZoom.getTrackHeight();
+    }
+
+    public double getScrollXBeats() {
+        return scrollPosition.getHorizontalOffsetBeats();
+    }
+
+    public double getScrollYPixels() {
+        return scrollPosition.getVerticalOffsetPixels();
+    }
+
+    public double beatAtX(double x) {
+        return getScrollXBeats() + x / currentPixelsPerBeat();
+    }
+
+    public double xAtBeat(double beat) {
+        return (beat - getScrollXBeats()) * currentPixelsPerBeat();
+    }
+
+    /** Viewport Y of the row's top edge. The index after the last row is the content bottom. */
+    public double rowTop(int index) {
+        return contentY(index) - getScrollYPixels();
+    }
+
+    public double rowHeight(int index) {
+        return mainLaneHeight(index) + rowExtras[index];
+    }
+
+    double mainLaneHeight(int index) {
+        double override = headerHeightOverrides[index];
+        return override == 0 ? getTrackHeight() : override;
+    }
+
+    /** Find the row containing this viewport Y, using half-open row intervals. */
+    public int trackIndexAtY(double viewportY) {
+        double y = viewportY + getScrollYPixels();
+        if (!(y >= 0 && y < getContentHeight())) {
+            return -1;
         }
-        return viewportWidthPixels / ppb;
+        int low = 0;
+        int high = rowExtras.length;
+        while (low + 1 < high) {
+            int middle = low + (high - low) / 2;
+            if (contentY(middle) <= y) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        return low;
     }
 
-    // ── Private helpers ────────────────────────────────────────────────────
-
-    private void syncMinimap() {
-        double visibleBeats = getVisibleBeats();
-        minimapModel.updateViewport(
-                scrollPosition.getHorizontalOffsetBeats(),
-                visibleBeats);
+    private double contentY(int index) {
+        if (indexedTrackHeight != getTrackHeight()) {
+            indexRowOffsets();
+        }
+        return rowOffsets[index];
     }
 
-    private void updateScrollBounds() {
-        scrollPosition.setMaxHorizontalBeats(computeMaxHorizontalScroll());
-        updateVerticalScrollBounds();
+    private void indexRowOffsets() {
+        indexedTrackHeight = getTrackHeight();
+        for (int i = 0; i < rowExtras.length; i++) {
+            rowOffsets[i + 1] = rowOffsets[i] + rowHeight(i);
+        }
     }
 
-    private void updateVerticalScrollBounds() {
-        double totalHeight = trackCount * verticalZoom.getTrackHeight();
-        double maxVertical = Math.max(0.0, totalHeight - viewportWidthPixels);
-        scrollPosition.setMaxVerticalPixels(maxVertical);
+    public void setScrollXBeats(double beats) {
+        double before = scrollPosition.selectedHorizontalBeats();
+        scrollPosition.setHorizontalOffsetBeats(beats);
+        if (before != scrollPosition.selectedHorizontalBeats()) {
+            notifyChanged();
+        }
     }
 
-    private double computeMaxHorizontalScroll() {
-        double totalBeats = minimapModel.getTotalDurationBeats();
-        double visibleBeats = getVisibleBeats();
-        return Math.max(0.0, totalBeats - visibleBeats);
+    public void setScrollYPixels(double pixels) {
+        double before = scrollPosition.selectedVerticalPixels();
+        scrollPosition.setVerticalOffsetPixels(pixels);
+        if (before != scrollPosition.selectedVerticalPixels()) {
+            notifyChanged();
+        }
+    }
+
+    public void setPixelsPerBeat(double pixels) {
+        setZoomAt(pixels / BASE_PIXELS_PER_BEAT, 0);
+    }
+
+    public void zoomHorizontalAt(int steps, double cursorX) {
+        zoomHorizontalBy(Math.pow(ZoomLevel.ZOOM_FACTOR, steps), cursorX);
+    }
+
+    /** Apply the incremental scale reported by a trackpad pinch around its gesture centre. */
+    public void zoomHorizontalBy(double factor, double cursorX) {
+        if ((factor > 1 && horizontalZoom.canZoomIn()) || (factor > 0 && factor < 1 && horizontalZoom.canZoomOut())) {
+            setZoomAt(horizontalZoom.getLevel() * factor, cursorX);
+        }
+    }
+
+    private void setZoomAt(double level, double anchorX) {
+        double before = horizontalZoom.getLevel();
+        double anchorBeat = beatAtX(anchorX);
+        horizontalZoom.setLevel(level);
+        if (before != horizontalZoom.getLevel()) {
+            fittingWidth = false;
+            updateBounds();
+            scrollPosition.setHorizontalOffsetBeats(anchorBeat - anchorX / currentPixelsPerBeat());
+            notifyChanged();
+        }
+    }
+
+    public void zoomHorizontal(int steps) {
+        zoomHorizontalAt(steps, viewportWidth / 2);
+    }
+
+    public void keyboardZoomIn() {
+        zoomHorizontal(1);
+    }
+
+    public void keyboardZoomOut() {
+        zoomHorizontal(-1);
+    }
+
+    public void setTrackHeight(double height) {
+        double before = getTrackHeight();
+        double previousHeight = getContentHeight();
+        verticalZoom.setTrackHeight(height);
+        if (getTrackHeight() != before) {
+            clampAfterRowShrink(previousHeight);
+            updateBounds();
+            notifyChanged();
+        }
+    }
+
+    public void zoomVertical(int steps) {
+        setTrackHeight(getTrackHeight() * Math.pow(TrackHeightZoom.ZOOM_FACTOR, steps));
+    }
+
+    /** Frame the full timeline. A subsequent scrollbar layout can change the usable width. */
+    public void fitAll() {
+        fittingWidth = true;
+        playheadExtent = 0;
+        verticalZoom.resetToDefault();
+        scrollPosition.reset();
+        extentChanged();
+    }
+
+    public void navigateToMinimapPosition(double fraction) {
+        setScrollXBeats(minimapModel.clickToScrollOffset(fraction));
+    }
+
+    public void applyMinimapDrag(double deltaFraction) {
+        setScrollXBeats(getScrollXBeats() + minimapModel.dragToScrollDelta(deltaFraction));
+    }
+
+    public ViewportState captureState() {
+        return new ViewportState(horizontalZoom.getLevel(), getTrackHeight(),
+                scrollPosition.selectedHorizontalBeats(), scrollPosition.selectedVerticalPixels());
+    }
+
+    public void restoreState(ViewportState state) {
+        restoreState(state, 0);
+    }
+
+    void restoreState(ViewportState state, double transportBeat) {
+        Objects.requireNonNull(state);
+        fittingWidth = false;
+        // The saved window may have been a different size or FXML may not have laid out this one yet.
+        // Retain valid fit scales from any pixel-addressable viewport for this session.
+        double duration = sessionEndBeats;
+        double savedScale = Math.clamp(state.getHorizontalZoom(),
+                Math.min(ZoomLevel.MIN_ZOOM, 1 / BASE_PIXELS_PER_BEAT / duration),
+                Math.max(ZoomLevel.MAX_ZOOM, Integer.MAX_VALUE / BASE_PIXELS_PER_BEAT / duration));
+        horizontalZoom.restoreLevel(savedScale);
+        verticalZoom.setTrackHeight(state.getTrackHeight());
+        playheadExtent = 0;
+        if (transportBeat > duration) {
+            // A saved origin may be ahead of the parked playhead in its transport headroom.
+            double lastOrigin = transportBeat + Integer.MAX_VALUE / currentPixelsPerBeat();
+            double savedOrigin = Math.min(state.getScrollXBeats(), lastOrigin);
+            playheadExtent = Math.max(transportBeat, savedOrigin) + getVisibleBeats();
+        }
+        double navigableEnd = Math.max(duration, playheadExtent);
+        minimapModel.setTotalDurationBeats(navigableEnd);
+        updateBounds();
+        scrollPosition.restoreOrigin(Math.min(state.getScrollXBeats(), navigableEnd),
+                Math.min(state.getScrollYPixels(), getContentHeight()));
+        notifyChanged();
+    }
+
+    public String getZoomPercentageString() {
+        return horizontalZoom.toPercentageString();
+    }
+
+    private double fitLevel() {
+        return viewportWidth > 0 ? viewportWidth / BASE_PIXELS_PER_BEAT / sessionEndBeats
+                : ZoomLevel.DEFAULT_ZOOM;
+    }
+
+    private void extentChanged() {
+        double previousDuration = minimapModel.getTotalDurationBeats();
+        double duration = Math.max(sessionEndBeats, playheadExtent);
+        minimapModel.setTotalDurationBeats(duration);
+        applyFittedZoom();
+        if (duration < previousDuration) {
+            scrollPosition.setMaxHorizontalBeats(maxScrollX());
+        }
+        updateBounds();
+        notifyChanged();
+    }
+
+    private void applyFittedZoom() {
+        if (fittingWidth && viewportWidth > 0) {
+            horizontalZoom.setLevel(fitLevel());
+        }
+    }
+
+    private void updateBounds() {
+        scrollPosition.setViewportBounds(maxScrollX(), maxScrollY());
+    }
+
+    private void clampAfterRowShrink(double previousHeight) {
+        if (getContentHeight() < previousHeight) {
+            scrollPosition.setMaxVerticalPixels(maxScrollY());
+        }
+    }
+
+    private double maxScrollX() {
+        return fittingWidth ? 0 : Math.max(0, minimapModel.getTotalDurationBeats() - getVisibleBeats());
+    }
+
+    private double maxScrollY() {
+        return Math.max(0, getContentHeight() - viewportHeight);
+    }
+
+    private void notifyChanged() {
+        listeners.forEach(Runnable::run);
     }
 }

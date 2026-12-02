@@ -281,6 +281,7 @@ Operationalises the canonical UI vision in [`docs/design/UI_DESIGN_BOOK.md`](../
 | 274 | [Status Bar as a Single Row of Dot-Separated Cells, No Separator Nodes](274-status-bar-single-row-dot-separated-cells.md) | 🟠 High | Status Bar |
 | 275 | [Browser Panel: Accent-Bar Tabs, Persistent Search, and Audition Button Per Row](275-browser-panel-accent-bar-search-and-row-audition.md) | 🟠 High | Browser |
 | 276 | [Dialog and Modal Chrome: Flat Header, Accent Primary Button, Tokenized Section Headers](276-dialog-and-modal-chrome-flat-header-accent-primary.md) | 🟠 High | Dialogs |
+| 392 | [The Browser's Home-Folder Scan Runs Off the FX Thread](392-the-browser-home-folder-scan-runs-off-the-fx-thread.md) | 🟠 High | Browser |
 
 ### Phase 3 — Theming, Density, and Motion
 

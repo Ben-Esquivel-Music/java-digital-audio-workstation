@@ -25,6 +25,7 @@ import com.benesquivelmusic.daw.core.export.WavExporter;
 import com.benesquivelmusic.daw.core.mixer.MixerChannel;
 import com.benesquivelmusic.daw.core.project.DawProject;
 import com.benesquivelmusic.daw.core.track.Track;
+import com.benesquivelmusic.daw.core.track.TrackFoldState;
 import com.benesquivelmusic.daw.core.track.TrackType;
 import com.benesquivelmusic.daw.core.undo.CompoundUndoableAction;
 import com.benesquivelmusic.daw.core.undo.UndoManager;
@@ -107,6 +108,7 @@ final class TrackStripController {
     static final double TRACK_CONTROL_ICON_SIZE = 14;
     /** Icon size for track-type indicators. */
     static final double TRACK_TYPE_ICON_SIZE = 18;
+    private static final double EXPANDED_TRACK_HEIGHT = 120;
     /** Custom data format for track-ID drag-and-drop payloads. */
     private static final DataFormat TRACK_ID_FORMAT =
             new DataFormat("application/x-daw-track-id");
@@ -402,6 +404,12 @@ final class TrackStripController {
      */
     HBox addTrackToUI(Track track, int uiIndex) {
         HBox trackItem = new HBox(8);
+        // At minimum track height, controls taller than the row must not
+        // intercept the pointer in the neighbouring strip.
+        javafx.scene.shape.Rectangle rowClip = new javafx.scene.shape.Rectangle();
+        rowClip.widthProperty().bind(trackItem.widthProperty());
+        rowClip.heightProperty().bind(trackItem.heightProperty());
+        trackItem.setClip(rowClip);
         trackItem.getStyleClass().add("track-item");
         trackItem.setUserData(track);
         trackItem.setPadding(new Insets(6, 8, 6, 8));
@@ -1130,8 +1138,7 @@ final class TrackStripController {
                             channelIdFor(copy), Instant.now()));
                     // duplicateTrack inserts at index+1 in the model; place UI strip to match
                     int modelIndex = project.getTracks().indexOf(copy);
-                    // trackListPanel child 0 is the "TRACKS" header, so offset by 1
-                    copyTrackItem = addTrackToUI(copy, modelIndex + 1);
+                    copyTrackItem = addTrackToUI(copy, modelIndex);
                     // story 293: arrangementPlaceholder binds ProjectVM.tracks
                     mixerView.refresh();
                 }
@@ -1460,11 +1467,7 @@ final class TrackStripController {
             zoomInItem.setStyle("-fx-opacity: 0.5;");
             Tooltip.install(zoomInItem.getGraphic(), new Tooltip("Already at maximum zoom level"));
         }
-        zoomInItem.setOnAction(_ -> {
-            zoomIn.run();
-            statusBarLabel.setText("Zoom in: " + currentZoomLevel.get().toPercentageString());
-            statusBarLabel.setGraphic(IconNode.of(DawIcon.ZOOM_IN, 12));
-        });
+        zoomInItem.setOnAction(_ -> zoomIn.run());
 
         MenuItem zoomOutItem = new MenuItem("Zoom Out");
         zoomOutItem.setGraphic(IconNode.of(DawIcon.ZOOM_OUT, 14));
@@ -1473,11 +1476,7 @@ final class TrackStripController {
             zoomOutItem.setStyle("-fx-opacity: 0.5;");
             Tooltip.install(zoomOutItem.getGraphic(), new Tooltip("Already at minimum zoom level"));
         }
-        zoomOutItem.setOnAction(_ -> {
-            zoomOut.run();
-            statusBarLabel.setText("Zoom out: " + currentZoomLevel.get().toPercentageString());
-            statusBarLabel.setGraphic(IconNode.of(DawIcon.ZOOM_OUT, 12));
-        });
+        zoomOutItem.setOnAction(_ -> zoomOut.run());
 
         // ── Snap toggle (Editing category) ──────────────────────────────────
         MenuItem snapItem = new MenuItem(snapEnabled.getAsBoolean() ? "Snap: ON" : "Snap: OFF");
@@ -1511,21 +1510,11 @@ final class TrackStripController {
         // ── View controls (Navigation category) ─────────────────────────────
         MenuItem expandItem = new MenuItem("Expand Track");
         expandItem.setGraphic(IconNode.of(DawIcon.EXPAND, 14));
-        expandItem.setOnAction(_ -> {
-            trackItem.setPrefHeight(120);
-            trackItem.setMinHeight(120);
-            statusBarLabel.setText("Expanded: " + track.getName());
-            statusBarLabel.setGraphic(IconNode.of(DawIcon.EXPAND, 12));
-        });
+        expandItem.setOnAction(_ -> setTrackExpanded(track, true));
 
         MenuItem collapseItem = new MenuItem("Collapse Track");
         collapseItem.setGraphic(IconNode.of(DawIcon.COLLAPSE, 14));
-        collapseItem.setOnAction(_ -> {
-            trackItem.setPrefHeight(Region.USE_COMPUTED_SIZE);
-            trackItem.setMinHeight(Region.USE_COMPUTED_SIZE);
-            statusBarLabel.setText("Collapsed: " + track.getName());
-            statusBarLabel.setGraphic(IconNode.of(DawIcon.COLLAPSE, 12));
-        });
+        collapseItem.setOnAction(_ -> setTrackExpanded(track, false));
 
         MenuItem fullscreenItem = new MenuItem("Fullscreen Editor");
         fullscreenItem.setGraphic(IconNode.of(DawIcon.FULLSCREEN, 14));
@@ -1823,6 +1812,26 @@ final class TrackStripController {
         return menu;
     }
 
+    private void setTrackExpanded(Track track, boolean expanded) {
+        if (!projectActionsAllowed.getAsBoolean()) {
+            return;
+        }
+        if (arrangementCanvas == null) {
+            return;
+        }
+        TrackFoldState state = track.getFoldState();
+        double expandedHeight = EXPANDED_TRACK_HEIGHT * Math.max(1,
+                arrangementCanvas.getTrackHeight() / TrackHeightZoom.DEFAULT_TRACK_HEIGHT);
+        double override = expanded ? Math.max(state.headerHeightOverride(), expandedHeight) : 0;
+        if (state.headerHeightOverride() != override) {
+            track.setFoldState(state.withHeaderHeightOverride(override));
+            arrangementCanvas.refresh();
+            markDirty.run();
+        }
+        statusBarLabel.setText((expanded ? "Expanded: " : "Collapsed: ") + track.getName());
+        statusBarLabel.setGraphic(IconNode.of(expanded ? DawIcon.EXPAND : DawIcon.COLLAPSE, 12));
+    }
+
     /**
      * The track menu's "Export as WAV" once the user named {@code file}:
      * bounces {@code track} and writes it there, on the FX thread. Read
@@ -2039,7 +2048,7 @@ final class TrackStripController {
                                 mixerView.refresh();
                             }
                         });
-                        animateDrop(trackListPanel.getChildren().get(finalTo + 1));
+                        animateDrop(trackListPanel.getChildren().get(finalTo));
                         syncMenuState.run();
                         markDirty.run();
                         statusBarLabel.setText("Moved track: " + sourceTrack.getName());
@@ -2068,14 +2077,11 @@ final class TrackStripController {
 
     /**
      * Reorders the track strip nodes in the {@code trackListPanel} to match a
-     * model-level move. Child index 0 is the "TRACKS" header label, so the
-     * model-to-UI offset is 1.
+     * model-level move. The fixed header is outside the scrolling rows.
      */
     private void reorderTrackStrip(int fromModelIndex, int toModelIndex) {
-        int fromUI = fromModelIndex + 1;
-        int toUI = toModelIndex + 1;
-        Node node = trackListPanel.getChildren().remove(fromUI);
-        trackListPanel.getChildren().add(toUI, node);
+        Node node = trackListPanel.getChildren().remove(fromModelIndex);
+        trackListPanel.getChildren().add(toModelIndex, node);
     }
 
     private Track findTrackById(String trackId) {

@@ -49,8 +49,6 @@ class ClipFadeHandlerTest {
         return new ClipFadeHandler(new ClipFadeHandler.Deps(
                 () -> pixelsPerBeat,
                 () -> scrollXBeats,
-                () -> scrollYPixels,
-                () -> trackHeight,
                 () -> tracks,
                 () -> undoManager,
                 () -> snapEnabled,

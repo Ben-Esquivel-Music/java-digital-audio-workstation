@@ -95,7 +95,7 @@ class InsertIndicatorTruthTest {
                 // A MIDI track's real rack renders too (all track types).
                 project.getMixerChannelForTrack(midi).addInsert(new InsertSlot("Chorus", new Passthrough()));
                 HBox midiRow = ArrangementStripFixture.controlsOf(
-                        (HBox) rig.trackListPanel.getChildren().get(2)).insertChain();
+                        (HBox) rig.trackListPanel.getChildren().get(project.getTracks().indexOf(midi))).insertChain();
                 assertThat(indicatorTooltips(midiRow)).containsExactly("Chorus");
             });
         } finally {

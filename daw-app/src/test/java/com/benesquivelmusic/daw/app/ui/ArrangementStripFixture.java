@@ -75,7 +75,6 @@ final class ArrangementStripFixture {
         this.wiring = new TrackControlWiring(registry, sink);
         this.mixerView = new MixerView(project, undoManager);
         this.notificationBar.setAnimated(false);
-        this.trackListPanel.getChildren().add(new Label("TRACKS"));
         this.controller = new TrackStripController(
                 project, undoManager, audioEngine, mixerView,
                 notificationBar, statusBarLabel, trackListPanel, new BorderPane(),

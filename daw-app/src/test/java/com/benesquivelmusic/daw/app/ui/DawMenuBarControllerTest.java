@@ -148,6 +148,9 @@ class DawMenuBarControllerTest {
             lastActivatedPluginClass = pluginClass;
         }
         @Override public void onSwitchView(DawView v) { switchViewCalls++; }
+        @Override public void onZoomIn() { }
+        @Override public void onZoomOut() { }
+        @Override public void onZoomToFit() { }
         @Override public void onToggleBrowser() { toggleBrowserCalls++; }
         @Override public void onToggleHistory() { toggleHistoryCalls++; }
         @Override public void onToggleNotificationHistory() { toggleNotificationsCalls++; }

@@ -3,7 +3,6 @@ package com.benesquivelmusic.daw.app.ui;
 import com.benesquivelmusic.daw.app.ui.BrowserPanel.BrowserSection;
 import com.benesquivelmusic.daw.app.ui.theme.ThemeManager;
 
-import javafx.application.Platform;
 import javafx.css.PseudoClass;
 import javafx.scene.Node;
 import javafx.scene.Scene;
@@ -16,9 +15,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.offset;
@@ -31,30 +27,10 @@ import static org.assertj.core.api.Assertions.offset;
 @ExtendWith(JavaFxToolkitExtension.class)
 class BrowserHoverStyleTest {
 
-    private <T> T onFx(java.util.concurrent.Callable<T> action) throws Exception {
-        AtomicReference<T> ref = new AtomicReference<>();
-        AtomicReference<Exception> err = new AtomicReference<>();
-        CountDownLatch latch = new CountDownLatch(1);
-        Platform.runLater(() -> {
-            try {
-                ref.set(action.call());
-            } catch (Exception e) {
-                err.set(e);
-            } finally {
-                latch.countDown();
-            }
-        });
-        latch.await(5, TimeUnit.SECONDS);
-        if (err.get() != null) {
-            throw err.get();
-        }
-        return ref.get();
-    }
-
     @SuppressWarnings("unchecked")
     @Test
     void hoveredRowResolvesToSurface3WithNoEffect() throws Exception {
-        Color[] result = onFx(() -> {
+        Color[] result = Story307TestSupport.onFx(() -> {
             BrowserPanel panel = new BrowserPanel();
             panel.selectSection(BrowserSection.SAMPLES);
             panel.addSamples(List.of("kick.wav"));

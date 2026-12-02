@@ -44,6 +44,7 @@ import com.benesquivelmusic.daw.core.plugin.builtin.midi.ArpeggiatorPlugin;
 import com.benesquivelmusic.daw.core.preset.ParameterRestore;
 import com.benesquivelmusic.daw.core.preset.ReflectivePresetSerializer;
 import com.benesquivelmusic.daw.core.project.DawProject;
+import com.benesquivelmusic.daw.core.project.ViewportState;
 import com.benesquivelmusic.daw.core.project.edit.NudgeSettings;
 import com.benesquivelmusic.daw.core.project.edit.NudgeUnit;
 import com.benesquivelmusic.daw.core.recording.ClickSound;
@@ -755,6 +756,19 @@ public final class ProjectDeserializer {
             String json = layoutElements.getFirst().getTextContent();
             if (json != null && !json.isBlank()) {
                 project.setLayoutJson(json);
+            }
+        }
+        List<Element> viewports = getDirectChildElements(root, "arrangement-viewport");
+        if (!viewports.isEmpty()) {
+            Element viewport = viewports.getFirst();
+            try {
+                project.setViewportState(new ViewportState(
+                        parseDoubleAttr(viewport, "zoom", ViewportState.DEFAULT_ZOOM),
+                        parseDoubleAttr(viewport, "track-height", ViewportState.DEFAULT_TRACK_HEIGHT),
+                        parseDoubleAttr(viewport, "scroll-x-beats", 0),
+                        parseDoubleAttr(viewport, "scroll-y-pixels", 0)));
+            } catch (IllegalArgumentException invalidViewport) {
+                LOG.warning("Ignoring invalid arrangement viewport: " + invalidViewport.getMessage());
             }
         }
     }

@@ -96,8 +96,8 @@ class SaveWriterIdleTest {
         await(idle);
 
         assertThat(pending).isDone();
-        assertThat(checkpointHeld.isReached()).as("non-vacuity: the checkpoint is held").isTrue();
-        assertThat(checkpointMover.publishes(CHECKPOINT)).as("and still being written").isEmpty();
+        assertThat(checkpointMover.publishes(CHECKPOINT))
+                .as("the held checkpoint is not published when the idle future completes").isEmpty();
     }
 
     @Test

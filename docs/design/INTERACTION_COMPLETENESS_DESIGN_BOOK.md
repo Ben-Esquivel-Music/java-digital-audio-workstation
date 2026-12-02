@@ -648,6 +648,11 @@ per the repo's green-suite lesson, a test only counts if it *fails today*.
 | Status bar zoom % | Reads the transform (truth by construction) | Reported % equals pixelsPerBeat ratio |
 | Persistence | ViewportState saved per project, restored on open | Reopen restores zoom + scroll |
 
+*As built in story 341: Home / zoom-to-fit frames contentExtent's length, not its height.
+Across the width it shows beat 0 to the last clip, take-lane clip, MIDI note or automation
+point; vertically it resets the track height to the default and scrolls to the first track,
+so a session taller than the view still scrolls (`ArrangementNavigator.fitAll`).*
+
 ### 5.2 Visual truth contract (story 342)
 
 | Surface | Required truth | Today's violation |

@@ -34,6 +34,7 @@ import com.benesquivelmusic.daw.core.plugin.PluginSourceKind;
 import com.benesquivelmusic.daw.core.plugin.builtin.midi.ArpeggiatorPlugin;
 import com.benesquivelmusic.daw.core.preset.ReflectivePresetSerializer;
 import com.benesquivelmusic.daw.core.project.DawProject;
+import com.benesquivelmusic.daw.core.project.ViewportState;
 import com.benesquivelmusic.daw.core.project.edit.NudgeSettings;
 import com.benesquivelmusic.daw.core.recording.Metronome;
 import com.benesquivelmusic.daw.core.reference.ReferenceTrack;
@@ -322,6 +323,19 @@ public final class ProjectSerializer {
         buildLoudnessTarget(document, root, project);
         buildActiveHrtfProfile(document, root, project);
         buildLayout(document, root, project);
+        buildViewport(document, root, project.getViewportState());
+    }
+
+    private void buildViewport(Document document, Element root, ViewportState state) {
+        if (state.equals(ViewportState.defaultState())) {
+            return;
+        }
+        Element viewport = document.createElement("arrangement-viewport");
+        viewport.setAttribute("zoom", Double.toString(state.getHorizontalZoom()));
+        viewport.setAttribute("track-height", Double.toString(state.getTrackHeight()));
+        viewport.setAttribute("scroll-x-beats", Double.toString(state.getScrollXBeats()));
+        viewport.setAttribute("scroll-y-pixels", Double.toString(state.getScrollYPixels()));
+        root.appendChild(viewport);
     }
 
     /**

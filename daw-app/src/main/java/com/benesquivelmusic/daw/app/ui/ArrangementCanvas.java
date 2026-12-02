@@ -68,7 +68,7 @@ public final class ArrangementCanvas extends Pane {
      * {@link TakeComping#isActive() comping is active} (story 328, book
      * §5.6): a 4 px-grid multiple, half the default track height. The
      * track's slot grows by {@code laneCount × TAKE_LANE_HEIGHT} through
-     * the one slot-height computation ({@link #rebuildLaneYCache()}).
+     * the one slot-height computation ({@link #updateContentExtent()}).
      */
     static final double TAKE_LANE_HEIGHT = 40.0;
 
@@ -78,7 +78,7 @@ public final class ArrangementCanvas extends Pane {
     private final Canvas canvas;
 
     private List<Track> tracks = List.of();
-    private double pixelsPerBeat = ArrangementNavigator.BASE_PIXELS_PER_BEAT;
+    private final ArrangementNavigator navigator;
     private double samplesPerBeat = 0.0;
     /**
      * Active session sample rate in Hz used to detect rate-mismatched
@@ -87,9 +87,6 @@ public final class ArrangementCanvas extends Pane {
      * back to {@code 0} until the controller wires the live rate.
      */
     private int sessionRateHz = 0;
-    private double scrollXBeats;
-    private double scrollYPixels;
-    private double trackHeight = TrackHeightZoom.DEFAULT_TRACK_HEIGHT;
     private double playheadBeat = -1.0;
     private boolean autoScroll = true;
     private double trimPreviewBeat = -1.0;
@@ -139,30 +136,29 @@ public final class ArrangementCanvas extends Pane {
      */
     private final Map<String, AutomationParameter> automationLaneVisibility = new HashMap<>();
 
-    /** Per-track top-Y offsets in canvas space (scroll applied). */
-    private double[] laneYCache = new double[0];
-
-    /** Parallel to {@link #laneYCache}: per-track track + automation height. */
-    private double[] effectiveHeightCache = new double[0];
-
-    /**
-     * Per-track cumulative slot-bottom boundaries (absolute Y, no scroll),
-     * used by {@link #trackIndexAtY(double)} for binary-search hit-testing.
-     */
-    private double[] slotBottomCache = new double[0];
-
     /**
      * Creates an empty arrangement canvas.
      */
     public ArrangementCanvas() {
+        this(new ArrangementNavigator());
+    }
+
+    ArrangementCanvas(ArrangementNavigator navigator) {
+        this.navigator = Objects.requireNonNull(navigator);
         this.canvas = new Canvas();
         getChildren().add(canvas);
 
         canvas.widthProperty().bind(widthProperty());
         canvas.heightProperty().bind(heightProperty());
 
-        widthProperty().addListener((obs, oldV, newV) -> redraw());
-        heightProperty().addListener((obs, oldV, newV) -> redraw());
+        widthProperty().addListener(_ -> resizeViewport());
+        heightProperty().addListener(_ -> resizeViewport());
+        navigator.addChangeListener(this::redraw);
+    }
+
+    private void resizeViewport() {
+        navigator.setViewportSize(getWidth(), getHeight());
+        redraw();
     }
 
     // ── Public API ─────────────────────────────────────────────────────────
@@ -181,6 +177,7 @@ public final class ArrangementCanvas extends Pane {
                     .collect(java.util.stream.Collectors.toSet());
             automationLaneVisibility.keySet().retainAll(validIds);
         }
+        updateContentExtent();
         redraw();
     }
 
@@ -200,8 +197,7 @@ public final class ArrangementCanvas extends Pane {
         if (pixelsPerBeat <= 0) {
             return;
         }
-        this.pixelsPerBeat = pixelsPerBeat;
-        redraw();
+        navigator.setPixelsPerBeat(pixelsPerBeat);
     }
 
     /**
@@ -226,20 +222,17 @@ public final class ArrangementCanvas extends Pane {
 
     /** Sets the horizontal scroll offset in beats and redraws. */
     public void setScrollXBeats(double scrollXBeats) {
-        this.scrollXBeats = Math.max(0.0, scrollXBeats);
-        redraw();
+        navigator.setScrollXBeats(scrollXBeats);
     }
 
     /** Sets the vertical scroll offset in pixels and redraws. */
     public void setScrollYPixels(double scrollYPixels) {
-        this.scrollYPixels = Math.max(0.0, scrollYPixels);
-        redraw();
+        navigator.setScrollYPixels(scrollYPixels);
     }
 
     /** Sets the track lane height in pixels and redraws. */
     public void setTrackHeight(double trackHeight) {
-        this.trackHeight = Math.max(TrackHeightZoom.MIN_TRACK_HEIGHT, trackHeight);
-        redraw();
+        navigator.setTrackHeight(trackHeight);
     }
 
     /** Sets the playhead position in beats (negative hides it) and redraws. */
@@ -259,8 +252,15 @@ public final class ArrangementCanvas extends Pane {
         this.autoScroll = autoScroll;
     }
 
+    /** Keep a rolling or parked transport position reachable beyond the end of the arrangement. */
+    void setTransportPlayhead(double beat, boolean rolling) {
+        navigator.updatePlayheadExtent(beat, autoScroll && (rolling || beat != playheadBeat));
+        setPlayheadBeat(beat);
+    }
+
     /** Forces a full redraw of the arrangement canvas. */
     public void refresh() {
+        updateContentExtent();
         redraw();
     }
 
@@ -388,6 +388,7 @@ public final class ArrangementCanvas extends Pane {
         } else {
             automationLaneVisibility.put(id, AutomationParameter.VOLUME);
         }
+        updateContentExtent();
         redraw();
     }
 
@@ -469,7 +470,7 @@ public final class ArrangementCanvas extends Pane {
     void toggleAutomationFold(Track track) {
         TrackFoldState s = track.getFoldState();
         track.setFoldState(s.withAutomationFolded(!s.automationFolded()));
-        invalidateLaneCache();
+        updateContentExtent();
         redraw();
         fireFoldChanged();
     }
@@ -485,7 +486,7 @@ public final class ArrangementCanvas extends Pane {
         boolean targetFolded = !s.isFullyFolded();
         track.setFoldState(new TrackFoldState(
                 targetFolded, targetFolded, targetFolded, s.headerHeightOverride()));
-        invalidateLaneCache();
+        updateContentExtent();
         redraw();
         fireFoldChanged();
     }
@@ -513,7 +514,7 @@ public final class ArrangementCanvas extends Pane {
                     targetFolded, targetFolded, targetFolded,
                     t.getFoldState().headerHeightOverride()));
         }
-        invalidateLaneCache();
+        updateContentExtent();
         redraw();
         fireFoldChanged();
         return targetFolded;
@@ -531,40 +532,44 @@ public final class ArrangementCanvas extends Pane {
         for (Track t : tracks) {
             t.setFoldState(t.getFoldState().withAutomationFolded(anyExpanded));
         }
-        invalidateLaneCache();
+        updateContentExtent();
         redraw();
         fireFoldChanged();
     }
 
-    /**
-     * Forces the next layout query to rebuild {@link #laneYCache} and
-     * {@link #slotBottomCache}. Needed because fold-state changes alter
-     * lane heights but {@link #redraw()} short-circuits on a zero-size
-     * canvas (e.g. before the stage has laid out the canvas) without
-     * rebuilding the caches — leaving subsequent hit-tests stale.
-     */
-    private void invalidateLaneCache() {
-        laneYCache = new double[0];
-        effectiveHeightCache = new double[0];
-        slotBottomCache = new double[0];
+    private void updateContentExtent() {
+        double[] extras = new double[tracks.size()];
+        double[] headerOverrides = new double[tracks.size()];
+        double endBeat = 0;
+        for (int i = 0; i < tracks.size(); i++) {
+            Track track = tracks.get(i);
+            extras[i] = takeLanesHeight(track) + automationLaneRenderHeight(track);
+            headerOverrides[i] = track.getFoldState().headerHeightOverride();
+            endBeat = Math.max(endBeat, ArrangementOverview.endBeat(track));
+        }
+        navigator.setContentExtent(endBeat > 0 ? endBeat : ArrangementNavigator.DEFAULT_SESSION_BEATS, extras, headerOverrides);
     }
 
     // ── Getters (for testing) ──────────────────────────────────────────────
 
     double getPixelsPerBeat() {
-        return pixelsPerBeat;
+        return navigator.currentPixelsPerBeat();
     }
 
     double getScrollXBeats() {
-        return scrollXBeats;
+        return navigator.getScrollXBeats();
     }
 
     double getScrollYPixels() {
-        return scrollYPixels;
+        return navigator.getScrollYPixels();
     }
 
     double getTrackHeight() {
-        return trackHeight;
+        return navigator.getTrackHeight();
+    }
+
+    double mainLaneHeight(int trackIndex) {
+        return navigator.mainLaneHeight(trackIndex);
     }
 
     double getPlayheadBeat() {
@@ -587,30 +592,7 @@ public final class ArrangementCanvas extends Pane {
      * @return the track index, or {@code -1} if outside all track lanes
      */
     int trackIndexAtY(double y) {
-        double adjustedY = y + scrollYPixels;
-        if (adjustedY < 0) {
-            return -1;
-        }
-        if (slotBottomCache.length != tracks.size()) {
-            rebuildLaneYCache();
-        }
-        int n = slotBottomCache.length;
-        if (n == 0) {
-            return -1;
-        }
-        int lo = 0;
-        int hi = n - 1;
-        int result = -1;
-        while (lo <= hi) {
-            int mid = (lo + hi) >>> 1;
-            if (slotBottomCache[mid] > adjustedY) {
-                result = mid;
-                hi = mid - 1;
-            } else {
-                lo = mid + 1;
-            }
-        }
-        return result;
+        return navigator.trackIndexAtY(y);
     }
 
     /**
@@ -626,9 +608,8 @@ public final class ArrangementCanvas extends Pane {
         if (!automationLaneVisibility.containsKey(tracks.get(trackIndex).getId())) {
             return false;
         }
-        double adjustedY = y + scrollYPixels;
-        double slotTop = trackIndex == 0 ? 0 : slotBottomCache[trackIndex - 1];
-        return adjustedY >= slotTop + trackHeight + takeLanesHeight(tracks.get(trackIndex));
+        double rowY = y - navigator.rowTop(trackIndex);
+        return rowY >= mainLaneHeight(trackIndex) + takeLanesHeight(tracks.get(trackIndex));
     }
 
     /**
@@ -652,12 +633,8 @@ public final class ArrangementCanvas extends Pane {
         if (!comping.isActive()) {
             return -1;
         }
-        if (slotBottomCache.length != tracks.size()) {
-            rebuildLaneYCache();
-        }
-        double adjustedY = y + scrollYPixels;
-        double slotTop = trackIndex == 0 ? 0 : slotBottomCache[trackIndex - 1];
-        double offset = adjustedY - slotTop - trackHeight;
+        double rowY = y - navigator.rowTop(trackIndex);
+        double offset = rowY - mainLaneHeight(trackIndex);
         if (offset < 0) {
             return -1;
         }
@@ -676,7 +653,7 @@ public final class ArrangementCanvas extends Pane {
         if (!automationLaneVisibility.containsKey(tracks.get(trackIndex).getId())) {
             return -1;
         }
-        return computeLaneY(trackIndex) + trackHeight + takeLanesHeight(tracks.get(trackIndex));
+        return computeLaneY(trackIndex) + mainLaneHeight(trackIndex) + takeLanesHeight(tracks.get(trackIndex));
     }
 
     /**
@@ -704,42 +681,8 @@ public final class ArrangementCanvas extends Pane {
 
     // ── Rendering ──────────────────────────────────────────────────────────
 
-    /**
-     * Builds the cumulative lane-Y cache, effective-height cache, and
-     * slot-bottom cache for all tracks. Called at the start of each
-     * {@link #redraw()} invocation.
-     */
-    private void rebuildLaneYCache() {
-        int n = tracks.size();
-        if (laneYCache.length != n) {
-            laneYCache = new double[n];
-            effectiveHeightCache = new double[n];
-            slotBottomCache = new double[n];
-        }
-        double cumulative = 0;
-        for (int i = 0; i < n; i++) {
-            laneYCache[i] = cumulative - scrollYPixels;
-            double effective = trackHeight + takeLanesHeight(tracks.get(i))
-                    + automationLaneRenderHeight(tracks.get(i));
-            effectiveHeightCache[i] = effective;
-            cumulative += effective;
-            slotBottomCache[i] = cumulative;
-        }
-    }
-
-    /**
-     * Computes the Y pixel offset for the given track index on demand.
-     * Used by hit-testing methods outside the render loop.
-     */
     double computeLaneY(int trackIndex) {
-        double y = 0;
-        for (int i = 0; i < trackIndex; i++) {
-            y += trackHeight;
-            if (i < tracks.size()) {
-                y += takeLanesHeight(tracks.get(i)) + automationLaneRenderHeight(tracks.get(i));
-            }
-        }
-        return y - scrollYPixels;
+        return navigator.rowTop(trackIndex);
     }
 
     /**
@@ -767,24 +710,20 @@ public final class ArrangementCanvas extends Pane {
             return;
         }
 
-        rebuildLaneYCache();
-
         GraphicsContext gc = canvas.getGraphicsContext2D();
         gc.clearRect(0, 0, w, h);
 
         int n = tracks.size();
-        double contentBottomY = (n == 0 ? 0 : slotBottomCache[n - 1]) - scrollYPixels;
-        TrackLaneRenderer.draw(gc, n, laneYCache, trackHeight,
-                effectiveHeightCache, w, h, contentBottomY);
+        TrackLaneRenderer.draw(gc, navigator, n, w, h);
 
         TransportOverlayRenderer.drawLoopHighlight(gc, loopEnabled,
-                loopStartBeat, loopEndBeat, scrollXBeats, pixelsPerBeat, w, h);
+                loopStartBeat, loopEndBeat, getScrollXBeats(), getPixelsPerBeat(), w, h);
 
         drawClips(gc, w, h);
         drawAutomationLanes(gc, w, h);
 
         TransportOverlayRenderer.drawSelectionHighlight(gc, selectionActive,
-                selectionStartBeat, selectionEndBeat, scrollXBeats, pixelsPerBeat, w, h);
+                selectionStartBeat, selectionEndBeat, getScrollXBeats(), getPixelsPerBeat(), w, h);
         TransportOverlayRenderer.drawRubberBand(gc, rubberBandActive,
                 rubberBandX1, rubberBandY1, rubberBandX2, rubberBandY2, w, h);
 
@@ -792,18 +731,19 @@ public final class ArrangementCanvas extends Pane {
         drawSlipPreviewIfVisible(gc, w, h);
 
         TransportOverlayRenderer.drawPlayhead(gc, playheadBeat,
-                scrollXBeats, pixelsPerBeat, w, h);
+                getScrollXBeats(), getPixelsPerBeat(), w, h);
     }
 
     private void drawClips(GraphicsContext gc, double canvasWidth, double canvasHeight) {
         for (int i = 0; i < tracks.size(); i++) {
             Track track = tracks.get(i);
-            double laneY = laneYCache[i];
+            double laneY = navigator.rowTop(i);
             // The track's clip area is its main lane plus the take lanes
             // under it, sized by the same height the hit-test resolves
             // against: a main lane scrolled above the viewport can leave
             // its take lanes on screen.
-            double takeLanesTop = laneY + trackHeight;
+            double mainHeight = mainLaneHeight(i);
+            double takeLanesTop = laneY + mainHeight;
             if (takeLanesTop + takeLanesHeight(track) < 0 || laneY > canvasHeight) {
                 continue;
             }
@@ -813,7 +753,7 @@ public final class ArrangementCanvas extends Pane {
             if (takeLanesTop >= 0) {
                 for (AudioClip clip : track.getClips()) {
                     ClipOverlayRenderer.drawAudioClip(gc, clip, trackColor,
-                            laneY, trackHeight, pixelsPerBeat, scrollXBeats,
+                            laneY, mainHeight, getPixelsPerBeat(), getScrollXBeats(),
                             canvasWidth, canvasHeight, selectionModel,
                             samplesPerBeat, sessionRateHz, clipAudioStates.apply(clip));
                 }
@@ -821,7 +761,7 @@ public final class ArrangementCanvas extends Pane {
                 MidiClip midiClip = track.getMidiClip();
                 if (!midiClip.isEmpty() && track.getType() == TrackType.MIDI) {
                     ClipOverlayRenderer.drawMidiClip(gc, track, midiClip, trackColor,
-                            laneY, trackHeight, pixelsPerBeat, scrollXBeats,
+                            laneY, mainHeight, getPixelsPerBeat(), getScrollXBeats(),
                             canvasWidth, canvasHeight, selectionModel);
                 }
             }
@@ -861,8 +801,8 @@ public final class ArrangementCanvas extends Pane {
             double bodyTop = laneTop + TAKE_LANE_INSET;
             double bodyHeight = TAKE_LANE_HEIGHT - 2 * TAKE_LANE_INSET;
             for (AudioClip clip : lane.getClips()) {
-                double clipX = (clip.getStartBeat() - scrollXBeats) * pixelsPerBeat;
-                double clipWidth = clip.getDurationBeats() * pixelsPerBeat;
+                double clipX = (clip.getStartBeat() - getScrollXBeats()) * getPixelsPerBeat();
+                double clipWidth = clip.getDurationBeats() * getPixelsPerBeat();
                 if (clipX + clipWidth < 0 || clipX > canvasWidth) {
                     continue;
                 }
@@ -880,8 +820,8 @@ public final class ArrangementCanvas extends Pane {
                 if (region.takeIndex() != laneIndex) {
                     continue;
                 }
-                double regionX = (region.startBeat() - scrollXBeats) * pixelsPerBeat;
-                double regionWidth = region.durationBeats() * pixelsPerBeat;
+                double regionX = (region.startBeat() - getScrollXBeats()) * getPixelsPerBeat();
+                double regionWidth = region.durationBeats() * getPixelsPerBeat();
                 if (regionX + regionWidth < 0 || regionX > canvasWidth) {
                     continue;
                 }
@@ -904,7 +844,7 @@ public final class ArrangementCanvas extends Pane {
                 continue;
             }
 
-            double autoLaneY = laneYCache[i] + trackHeight + takeLanesHeight(track);
+            double autoLaneY = automationLaneY(i);
             double autoLaneHeight = automationLaneRenderHeight(track);
             if (autoLaneHeight <= 0
                     || autoLaneY + autoLaneHeight < 0
@@ -929,18 +869,18 @@ public final class ArrangementCanvas extends Pane {
                 lane = new AutomationLane(param);
             }
             AutomationLaneRenderer.draw(gc, lane, autoLaneY, canvasWidth,
-                    autoLaneHeight, pixelsPerBeat, scrollXBeats);
+                    autoLaneHeight, getPixelsPerBeat(), getScrollXBeats());
         }
     }
 
     private void drawTrimPreviewIfVisible(GraphicsContext gc,
                                           double canvasWidth, double canvasHeight) {
         if (trimPreviewBeat < 0 || trimPreviewTrackIndex < 0
-                || trimPreviewTrackIndex >= laneYCache.length) {
+                || trimPreviewTrackIndex >= tracks.size()) {
             return;
         }
-        ClipOverlayRenderer.drawTrimPreview(gc, trimPreviewBeat, scrollXBeats,
-                pixelsPerBeat, laneYCache[trimPreviewTrackIndex], trackHeight,
+        ClipOverlayRenderer.drawTrimPreview(gc, trimPreviewBeat, getScrollXBeats(),
+                getPixelsPerBeat(), navigator.rowTop(trimPreviewTrackIndex), mainLaneHeight(trimPreviewTrackIndex),
                 canvasWidth, canvasHeight);
     }
 
@@ -957,15 +897,15 @@ public final class ArrangementCanvas extends Pane {
             return;
         }
         int trackIndex = findTrackIndexForSlipClip();
-        if (trackIndex < 0 || trackIndex >= laneYCache.length) {
+        if (trackIndex < 0 || trackIndex >= tracks.size()) {
             return;
         }
-        double laneY = laneYCache[trackIndex];
+        double laneY = navigator.rowTop(trackIndex);
         if (slipAudioClip != null) {
             ClipOverlayRenderer.drawSlipGhost(gc,
                     slipAudioClip.getStartBeat(), slipAudioClip.getDurationBeats(),
                     slipBeatDelta, slipHitEdge,
-                    scrollXBeats, pixelsPerBeat, laneY, trackHeight,
+                    getScrollXBeats(), getPixelsPerBeat(), laneY, mainLaneHeight(trackIndex),
                     canvasWidth, canvasHeight);
         } else {
             double startBeat = SelectionModel.midiClipStartBeat(slipMidiClip);
@@ -973,7 +913,7 @@ public final class ArrangementCanvas extends Pane {
             ClipOverlayRenderer.drawSlipGhost(gc,
                     startBeat, endBeat - startBeat,
                     slipBeatDelta, slipHitEdge,
-                    scrollXBeats, pixelsPerBeat, laneY, trackHeight,
+                    getScrollXBeats(), getPixelsPerBeat(), laneY, mainLaneHeight(trackIndex),
                     canvasWidth, canvasHeight);
         }
     }
@@ -996,7 +936,7 @@ public final class ArrangementCanvas extends Pane {
         return -1;
     }
 
-    private Color parseTrackColor(Track track) {
+    static Color parseTrackColor(Track track) {
         String hex = track.getColor().getHexColor();
         try {
             return Color.web(hex);
@@ -1010,14 +950,14 @@ public final class ArrangementCanvas extends Pane {
      * Uses the same approach as {@link TimelineRuler#ensurePlayheadVisible()}.
      */
     private void ensurePlayheadVisible() {
-        double viewWidthBeats = canvas.getWidth() / pixelsPerBeat;
+        double viewWidthBeats = canvas.getWidth() / getPixelsPerBeat();
         if (viewWidthBeats <= 0) {
             return;
         }
-        if (playheadBeat < scrollXBeats) {
-            scrollXBeats = playheadBeat;
-        } else if (playheadBeat > scrollXBeats + viewWidthBeats * 0.9) {
-            scrollXBeats = playheadBeat - viewWidthBeats * 0.1;
+        if (playheadBeat < getScrollXBeats()) {
+            setScrollXBeats(playheadBeat);
+        } else if (playheadBeat > getScrollXBeats() + viewWidthBeats * 0.9) {
+            setScrollXBeats(playheadBeat - viewWidthBeats * 0.1);
         }
     }
 }

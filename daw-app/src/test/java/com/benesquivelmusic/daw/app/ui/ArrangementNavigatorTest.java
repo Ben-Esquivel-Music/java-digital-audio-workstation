@@ -1,6 +1,11 @@
 package com.benesquivelmusic.daw.app.ui;
 
+import com.benesquivelmusic.daw.core.project.ViewportState;
+
 import org.junit.jupiter.api.Test;
+
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -162,7 +167,7 @@ class ArrangementNavigatorTest {
     }
 
     @Test
-    void fitAllShouldResetToDefaults() {
+    void fitAllShouldFrameSessionAndResetOffsets() {
         ArrangementNavigator navigator = new ArrangementNavigator();
         navigator.setViewportWidthPixels(800.0);
         navigator.setTotalSessionBeats(256.0);
@@ -173,10 +178,157 @@ class ArrangementNavigatorTest {
 
         navigator.fitAll();
 
-        assertThat(navigator.getHorizontalZoom().getLevel()).isEqualTo(ZoomLevel.DEFAULT_ZOOM);
+        assertThat(navigator.xAtBeat(0)).isZero();
+        assertThat(navigator.xAtBeat(256)).isEqualTo(800.0);
         assertThat(navigator.getVerticalZoom().getTrackHeight()).isEqualTo(TrackHeightZoom.DEFAULT_TRACK_HEIGHT);
         assertThat(navigator.getScrollPosition().getHorizontalOffsetBeats()).isEqualTo(0.0);
         assertThat(navigator.getScrollPosition().getVerticalOffsetPixels()).isEqualTo(0.0);
+    }
+
+    @Test
+    void fitIncludesLongSessionsBelowTheUsualWheelZoomRangeAndFollowsFinalLayout() {
+        ArrangementNavigator navigator = new ArrangementNavigator();
+        navigator.setViewportSize(800, 320);
+        navigator.setContentExtent(10_000, new double[40]);
+        navigator.fitAll();
+        assertThat(navigator.xAtBeat(10_000)).isCloseTo(800, offset(1e-9));
+        navigator.setViewportSize(780, 320);
+        assertThat(navigator.xAtBeat(10_000)).isCloseTo(780, offset(1e-9));
+        assertThat(navigator.getScrollPosition().getMaxHorizontalBeats()).isZero();
+        assertThat(navigator.getZoomPercentageString()).isEqualTo("0.195%");
+
+        ArrangementNavigator reopened = new ArrangementNavigator();
+        reopened.setContentExtent(10_000, new double[40]);
+        reopened.restoreState(navigator.captureState());
+        reopened.setViewportSize(780, 320);
+        assertThat(reopened.xAtBeat(10_000)).isCloseTo(780, offset(1e-9));
+    }
+
+    @Test
+    void resizingReclampsBothAxesAndProjectsNewMinimapFrame() {
+        ArrangementNavigator navigator = new ArrangementNavigator();
+        navigator.setContentExtent(800, new double[40]);
+        navigator.setViewportSize(800, 300);
+        navigator.setScrollXBeats(800);
+        navigator.setScrollYPixels(3200);
+        assertThat(navigator.getScrollXBeats()).isEqualTo(780);
+        assertThat(navigator.getScrollYPixels()).isEqualTo(2900);
+
+        navigator.setViewportSize(1200, 400);
+        assertThat(navigator.getScrollXBeats()).isEqualTo(770);
+        assertThat(navigator.getScrollYPixels()).isEqualTo(2800);
+        assertThat(navigator.getMinimapModel().getViewportStartFraction()).isEqualTo(770.0 / 800);
+        assertThat(navigator.getMinimapModel().getViewportEndFraction()).isEqualTo(1.0);
+        assertThat(navigator.trackIndexAtY(399)).isEqualTo(39);
+        assertThat(navigator.trackIndexAtY(400)).isEqualTo(-1);
+    }
+
+    @Test
+    void rowTopsAndHitsShareScrolledGeometryIncludingExtraHeight() {
+        ArrangementNavigator navigator = new ArrangementNavigator();
+        navigator.setViewportSize(800, 100);
+        navigator.setContentExtent(800, new double[]{30, 0, 40});
+        navigator.zoomVertical(1);
+        navigator.setScrollYPixels(60);
+        double secondTop = navigator.rowTop(1);
+        assertThat(secondTop).isCloseTo(62, offset(1e-9));
+        assertThat(navigator.rowHeight(0)).isCloseTo(122, offset(1e-9));
+        assertThat(navigator.trackIndexAtY(secondTop - 0.01)).isZero();
+        assertThat(navigator.trackIndexAtY(secondTop)).isEqualTo(1);
+    }
+
+    @Test
+    void followingPastFinalClipAddsTemporaryRoomWithoutChangingZoomOrGrowingEachPulse() {
+        ArrangementNavigator navigator = new ArrangementNavigator();
+        navigator.setViewportSize(800, 400);
+        navigator.setContentExtent(128, new double[4]);
+        navigator.ensurePlayheadExtent(200);
+        navigator.setScrollXBeats(198);
+        assertThat(navigator.xAtBeat(200)).isEqualTo(80);
+        double extended = navigator.getMinimapModel().getTotalDurationBeats();
+        assertThat(extended).isGreaterThanOrEqualTo(218);
+        navigator.ensurePlayheadExtent(200.25);
+        assertThat(navigator.getMinimapModel().getTotalDurationBeats()).isEqualTo(extended);
+
+        ViewportState whileRecording = navigator.captureState();
+        navigator.setTotalSessionBeats(180);
+        navigator.clearPlayheadExtent();
+        assertThat(navigator.getMinimapModel().getTotalDurationBeats()).isEqualTo(180);
+        assertThat(navigator.getScrollXBeats()).isEqualTo(160);
+
+        navigator.ensurePlayheadExtent(200);
+        navigator.restoreState(whileRecording);
+        assertThat(navigator.getMinimapModel().getTotalDurationBeats()).isEqualTo(180);
+        assertThat(navigator.getScrollXBeats()).isEqualTo(160);
+        navigator.ensurePlayheadExtent(200);
+        navigator.fitAll();
+        assertThat(navigator.xAtBeat(180)).isCloseTo(800, offset(1e-9));
+        assertThat(navigator.getMinimapModel().getTotalDurationBeats()).isEqualTo(180);
+    }
+
+    @Test
+    void zoomCommandAvailabilityIncludesFitScaleAndReactsToContentChanges() {
+        ArrangementNavigator navigator = new ArrangementNavigator();
+        navigator.setViewportSize(800, 400);
+        navigator.setTotalSessionBeats(4000);
+        navigator.setPixelsPerBeat(ZoomLevel.MIN_ZOOM * ArrangementNavigator.BASE_PIXELS_PER_BEAT);
+        assertThat(navigator.getHorizontalZoom().canZoomOut()).isTrue();
+        navigator.fitAll();
+        assertThat(navigator.getHorizontalZoom().canZoomOut()).isFalse();
+        navigator.zoomHorizontalAt(1, 200);
+        assertThat(navigator.getHorizontalZoom().canZoomOut()).isTrue();
+        navigator.setTotalSessionBeats(200);
+        assertThat(navigator.getHorizontalZoom().canZoomOut()).isFalse();
+    }
+
+    @Test
+    void onlyEffectiveDeliberateGesturesSignalASaveableViewChange() {
+        ArrangementNavigator navigator = new ArrangementNavigator();
+        AtomicInteger changed = new AtomicInteger();
+        navigator.setOnUserNavigation(changed::incrementAndGet);
+        navigator.setViewportSize(800, 400);
+        navigator.setContentExtent(400, new double[16]);
+        navigator.ensurePlayheadExtent(600);
+        navigator.setScrollXBeats(590);
+        navigator.clearPlayheadExtent();
+        navigator.restoreState(ViewportState.defaultState());
+        navigator.userNavigation(() -> navigator.setScrollXBeats(-100));
+        assertThat(changed.get()).isZero();
+
+        navigator.userNavigation(() -> navigator.setScrollXBeats(100));
+        navigator.userNavigation(() -> navigator.setScrollXBeats(100));
+        assertThat(changed.get()).isEqualTo(1);
+
+        navigator.setOnUserNavigation(null);
+        navigator.userNavigation(navigator::fitAll);
+        assertThat(changed.get()).isEqualTo(1);
+    }
+
+    @Test
+    void aClosedEditGateRefusesTheGestureUntilItOpens() {
+        AtomicBoolean allowed = new AtomicBoolean(false);
+        ArrangementNavigator navigator = new ArrangementNavigator(allowed::get);
+        AtomicInteger changed = new AtomicInteger();
+        AtomicInteger ran = new AtomicInteger();
+        navigator.setOnUserNavigation(changed::incrementAndGet);
+        navigator.setViewportSize(800, 400);
+        navigator.setContentExtent(400, new double[16]);
+        ViewportState before = navigator.captureState();
+        Runnable gesture = () -> {
+            ran.incrementAndGet();
+            navigator.setScrollXBeats(100);
+        };
+
+        assertThat(navigator.userNavigation(gesture)).isFalse();
+        assertThat(ran.get()).isZero();
+        assertThat(navigator.captureState()).isEqualTo(before);
+        assertThat(changed.get()).isZero();
+
+        allowed.set(true);
+        assertThat(navigator.userNavigation(gesture)).isTrue();
+        assertThat(ran.get()).isEqualTo(1);
+        assertThat(navigator.getScrollXBeats()).isEqualTo(100);
+        assertThat(changed.get()).isEqualTo(1);
     }
 
     // ── Minimap navigation ─────────────────────────────────────────────────
@@ -204,6 +356,47 @@ class ArrangementNavigatorTest {
     }
 
     // ── Viewport state persistence ─────────────────────────────────────────
+
+    @Test
+    void parkedPlayheadAndHorizontalZoomPreserveTheRestoredTrackOriginAcrossLayout() {
+        ArrangementNavigator navigator = new ArrangementNavigator();
+        navigator.setViewportSize(400, 600);
+        navigator.setContentExtent(32, new double[10]);
+        ViewportState saved = new ViewportState(1, 80, 63, 720);
+        navigator.restoreState(saved, 64);
+        navigator.setViewportSize(800, 600);
+        navigator.updatePlayheadExtent(64, false);
+        assertThat(navigator.getMinimapModel().getTotalDurationBeats()).isGreaterThan(84);
+        assertThat(navigator.getScrollYPixels()).isEqualTo(200);
+        assertThat(navigator.captureState()).isEqualTo(saved);
+        navigator.zoomHorizontal(1);
+        assertThat(navigator.captureState().getScrollYPixels()).isEqualTo(720);
+        navigator.setViewportSize(400, 80);
+        assertThat(navigator.getScrollYPixels()).isEqualTo(720);
+    }
+
+    @Test
+    void trackEditsPreserveTheRestoredBeatAndEachContentShrinkClampsOnlyItsOwnAxis() {
+        ArrangementNavigator navigator = new ArrangementNavigator();
+        navigator.setViewportSize(1200, 600);
+        navigator.setContentExtent(200, new double[10]);
+        navigator.restoreState(new ViewportState(1, 80, 190, 720));
+        assertThat(navigator.getScrollXBeats()).isEqualTo(170);
+        navigator.setTrackCount(11);
+        navigator.setTrackHeight(100);
+        assertThat(navigator.captureState().getScrollXBeats()).isEqualTo(190);
+        assertThat(navigator.captureState().getScrollYPixels()).isEqualTo(720);
+        navigator.setTrackCount(7);
+        assertThat(navigator.captureState().getScrollXBeats()).isEqualTo(190);
+        assertThat(navigator.captureState().getScrollYPixels()).isEqualTo(100);
+        navigator.setViewportSize(400, 80);
+        assertThat(navigator.getScrollXBeats()).isEqualTo(190);
+        navigator.setTotalSessionBeats(100);
+        assertThat(navigator.captureState().getScrollXBeats()).isEqualTo(90);
+        navigator.setContentExtent(200, new double[10]);
+        assertThat(navigator.getScrollXBeats()).isEqualTo(90);
+        assertThat(navigator.getScrollYPixels()).isEqualTo(100);
+    }
 
     @Test
     void captureStateShouldReturnCurrentState() {

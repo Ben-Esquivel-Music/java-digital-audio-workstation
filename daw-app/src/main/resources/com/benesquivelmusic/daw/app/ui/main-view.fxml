@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
 <?import javafx.geometry.Insets?>
+<?import com.benesquivelmusic.daw.app.ui.ArrangementTrackRows?>
+<?import com.benesquivelmusic.daw.app.ui.ArrangementMinimap?>
 <?import javafx.scene.control.*?>
 <?import javafx.scene.layout.*?>
 <?import com.benesquivelmusic.daw.app.ui.inspector.InspectorDrawer?>
@@ -135,11 +137,11 @@
             <!-- Upper row: Track List + Arrangement tiles -->
             <SplitPane dividerPositions="0.22" styleClass="main-split" VBox.vgrow="ALWAYS">
                 <!-- Left: Track List Tile -->
-                <VBox fx:id="trackListPanel" styleClass="track-list-panel">
-                    <padding>
-                        <Insets top="8" right="8" bottom="8" left="8"/>
-                    </padding>
-                    <Label fx:id="tracksPanelHeader" text="TRACKS" styleClass="panel-header"/>
+                <VBox styleClass="track-list-panel">
+                    <StackPane fx:id="trackListHeading" alignment="TOP_LEFT" styleClass="timeline-header">
+                        <Label fx:id="tracksPanelHeader" text="TRACKS" styleClass="panel-header"/>
+                    </StackPane>
+                    <ArrangementTrackRows fx:id="trackListPanel" VBox.vgrow="ALWAYS"/>
                 </VBox>
 
                 <!-- Right: Arrangement Timeline Tile -->
@@ -148,23 +150,20 @@
                           alignment="CENTER_LEFT" spacing="20">
                         <Label fx:id="arrangementPanelHeader" text="ARRANGEMENT"
                                styleClass="panel-header"/>
-                        <!-- Beat markers — .timeline-label keeps the muted
-                             text-fill, .numeric-caption supplies the mono
-                             11 px typography (story 266 / §3.2). -->
-                        <Label text="1" styleClass="timeline-label, numeric-caption"/>
-                        <Label text="2" styleClass="timeline-label, numeric-caption"/>
-                        <Label text="3" styleClass="timeline-label, numeric-caption"/>
-                        <Label text="4" styleClass="timeline-label, numeric-caption"/>
-                        <Label text="5" styleClass="timeline-label, numeric-caption"/>
-                        <Label text="6" styleClass="timeline-label, numeric-caption"/>
-                        <Label text="7" styleClass="timeline-label, numeric-caption"/>
-                        <Label text="8" styleClass="timeline-label, numeric-caption"/>
                     </HBox>
-                    <StackPane fx:id="arrangementContentPane" VBox.vgrow="ALWAYS">
-                        <Label fx:id="arrangementPlaceholder"
-                               text="Add tracks to begin your session"
-                               styleClass="placeholder-label"/>
-                    </StackPane>
+                    <ArrangementMinimap fx:id="arrangementMinimap" accessibleText="Arrangement overview"
+                                        minHeight="20" prefHeight="20" maxHeight="20"/>
+                    <VBox fx:id="arrangementRulerHost"/>
+                    <HBox VBox.vgrow="ALWAYS" minHeight="0">
+                        <StackPane fx:id="arrangementContentPane" HBox.hgrow="ALWAYS" minWidth="0" minHeight="0">
+                            <Label fx:id="arrangementPlaceholder" text="Add tracks to begin your session"
+                                   styleClass="placeholder-label" mouseTransparent="true"/>
+                        </StackPane>
+                        <ScrollBar fx:id="arrangementVerticalScroll" orientation="VERTICAL"
+                                   accessibleText="Scroll through tracks"/>
+                    </HBox>
+                    <ScrollBar fx:id="arrangementHorizontalScroll" orientation="HORIZONTAL"
+                               accessibleText="Scroll through beats"/>
                 </VBox>
             </SplitPane>
             <!-- Story 287 — the fixed visualization tile row was retired in
