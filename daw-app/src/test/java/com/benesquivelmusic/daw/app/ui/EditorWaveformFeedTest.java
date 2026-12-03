@@ -76,6 +76,14 @@ class EditorWaveformFeedTest {
     /** Re-feeds as the window does on a selection or history change, then lands the pending peaks. */
     private void refresh(EditorWaveformFeed feed) {
         feed.refresh();
+        // A landed pyramid's refresh asks for the window edges' details: their drains come next.
+        while (!drains.isEmpty()) {
+            runDrains();
+        }
+    }
+
+    /** Runs the drains posted so far, as one dispatcher pulse would. FX thread. */
+    private void runDrains() {
         List<Runnable> pending = List.copyOf(drains);
         drains.clear();
         pending.forEach(Runnable::run);
@@ -115,6 +123,36 @@ class EditorWaveformFeedTest {
         WaveformData loudData = onFx(() -> editor.getWaveformDisplay().getWaveformData());
         assertThat(peakOf(loudData)).as("the loud window of the same buffer draws its peaks").isEqualTo(LOUD);
         assertThat(onFx(() -> editor.getAudioEditorView().getClipNameLabel().getText())).isEqualTo("Loud half");
+    }
+
+    @Test
+    void thePanelsFirstColumnNeverShowsTheFrameBeforeTheWindowAndShowsItsFirstFrameOnceSettled() throws Exception {
+        // The window starts at frame 25 000, off the 64-frame grid.
+        int first = 25_000;
+        float[] samples = new float[4 * FRAMES_PER_BEAT];
+        samples[first - 1] = 0.9f;
+        samples[first] = LOUD;
+        AudioClip hit = clip("Hit", 0, 2, first / (double) FRAMES_PER_BEAT, new float[][] {samples});
+        track.addClip(hit);
+        EditorView editor = onFx(EditorView::new);
+        EditorWaveformFeed feed = onFx(() -> feed(editor, ClipAudioState::unmanaged));
+        List<Float> firstColumns = new ArrayList<>();
+
+        runOnFx(() -> {
+            selection.selectClip(track, hit);
+            feed.refresh();
+            while (!drains.isEmpty()) {
+                runDrains();
+                WaveformData shown = editor.getWaveformDisplay().getWaveformData();
+                if (shown != null) {
+                    firstColumns.add(shown.maxValues()[0]);
+                }
+            }
+        });
+
+        assertThat(firstColumns).as("every picture the panel showed on the way").isNotEmpty()
+                .allSatisfy(max -> assertThat(max).isLessThan(0.9f));
+        assertThat(firstColumns.getLast()).as("settled: the window's first frame").isEqualTo(LOUD);
     }
 
     @Test

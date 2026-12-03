@@ -1,6 +1,7 @@
 package com.benesquivelmusic.daw.app.ui;
 
-import com.benesquivelmusic.daw.app.ui.peaks.PeakPyramid;
+import com.benesquivelmusic.daw.app.ui.peaks.PeakCache;
+import com.benesquivelmusic.daw.app.ui.peaks.PeakWindow;
 
 import javafx.scene.SnapshotParameters;
 import javafx.scene.canvas.Canvas;
@@ -30,22 +31,22 @@ class ClipWaveformRendererTest {
     void theWindowIsDrawnOnlyWhereItOverlapsTheSource() throws Exception {
         // 64 frames per pixel over 4096 frames: the source covers pixels 0-63
         // from frame 0; started 20 pixels before frame 0 it covers 20-83.
-        PeakPyramid peaks = PeakPyramid.of(alternating(4_096, 0.9f));
+        float[][] audio = alternating(4_096, 0.9f);
 
-        PixelReader fromTheStart = onFx(() -> render(peaks, 0.0));
+        PixelReader fromTheStart = onFx(() -> render(audio, 0.0));
         assertThat(drawnInColumn(fromTheStart, 30)).as("inside the source").isTrue();
         assertThat(drawnInColumn(fromTheStart, 100)).as("past the end of the source: no line at all").isFalse();
 
-        PixelReader beforeTheStart = onFx(() -> render(peaks, -20 * 64.0));
+        PixelReader beforeTheStart = onFx(() -> render(audio, -20 * 64.0));
         assertThat(drawnInColumn(beforeTheStart, 10)).as("before frame 0: nothing").isFalse();
         assertThat(drawnInColumn(beforeTheStart, 50)).isTrue();
     }
 
     @Test
     void overRangeSamplesStayInsideTheClipBody() throws Exception {
-        PeakPyramid peaks = PeakPyramid.of(alternating(4_096, 4.0f));
+        float[][] audio = alternating(4_096, 4.0f);
 
-        PixelReader pixels = onFx(() -> render(peaks, 0.0));
+        PixelReader pixels = onFx(() -> render(audio, 0.0));
 
         assertThat(drawnInColumn(pixels, 30)).isTrue();
         for (int y = 0; y < CANVAS_HEIGHT; y++) {
@@ -57,14 +58,16 @@ class ClipWaveformRendererTest {
     }
 
     @Test
-    void anEmptyPyramidDrawsNothing() throws Exception {
-        PixelReader pixels = onFx(() -> render(PeakPyramid.of(new float[0][]), 0.0));
+    void anEmptyBufferDrawsNothing() throws Exception {
+        PixelReader pixels = onFx(() -> render(new float[0][], 0.0));
 
         assertThat(drawnInColumn(pixels, 30)).isFalse();
     }
 
     /** Draws a 200 px clip body at x 0 from {@code firstFrame}, 64 frames per pixel, and snapshots it. FX thread. */
-    private static PixelReader render(PeakPyramid peaks, double firstFrame) {
+    private static PixelReader render(float[][] audio, double firstFrame) {
+        PeakWindow peaks = new PeakCache(Runnable::run, Runnable::run)
+                .window(audio, firstFrame, firstFrame + 200 * 64.0).orElseThrow();
         Canvas canvas = new Canvas(CANVAS_WIDTH, CANVAS_HEIGHT);
         ClipWaveformRenderer.draw(canvas.getGraphicsContext2D(), peaks, firstFrame, 64.0,
                 0.0, BODY_TOP, 200.0, BODY_HEIGHT, CANVAS_WIDTH);

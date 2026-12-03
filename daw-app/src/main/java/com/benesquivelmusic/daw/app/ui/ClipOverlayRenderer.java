@@ -125,10 +125,11 @@ final class ClipOverlayRenderer {
         if (audio == null || !(rawFramesPerBeat > 0.0) || !(pixelsPerBeat > 0.0)) {
             return;
         }
-        double firstFrame = ClipSourceFrames.rawFrameRange(clip, paint.playbackRateHz(), paint.tempoBpm()).first();
-        paint.peaks().apply(audio).ifPresent(pyramid -> ClipWaveformRenderer.draw(gc, pyramid,
-                firstFrame, rawFramesPerBeat / pixelsPerBeat,
-                clipX, clipY, clipWidth, clipHeight, canvasWidth));
+        ClipSourceFrames.FrameRange range =
+                ClipSourceFrames.rawFrameRange(clip, paint.playbackRateHz(), paint.tempoBpm());
+        paint.peaks().window(audio, range.first(), range.lastExclusive()).ifPresent(window ->
+                ClipWaveformRenderer.draw(gc, window, range.first(), rawFramesPerBeat / pixelsPerBeat,
+                        clipX, clipY, clipWidth, clipHeight, canvasWidth));
     }
 
     /**

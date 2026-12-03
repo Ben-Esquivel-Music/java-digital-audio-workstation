@@ -2,7 +2,7 @@ package com.benesquivelmusic.daw.app.ui;
 
 import com.benesquivelmusic.daw.app.ui.display.WaveformDisplay;
 import com.benesquivelmusic.daw.app.ui.peaks.PeakCache;
-import com.benesquivelmusic.daw.app.ui.peaks.PeakPyramid;
+import com.benesquivelmusic.daw.app.ui.peaks.PeakWindow;
 import com.benesquivelmusic.daw.core.audio.AudioClip;
 import com.benesquivelmusic.daw.core.audio.ClipSourceFrames;
 import com.benesquivelmusic.daw.core.track.Track;
@@ -61,9 +61,12 @@ final class EditorWaveformFeed {
         }
     }
 
-    /** What the panel holds; arrays and the pyramid compare by identity. */
-    private record Fed(AudioClip clip, float[][] audio, PeakPyramid peaks,
-                       double firstFrame, double endFrame, int columns) {
+    /**
+     * What the panel holds; arrays compare by identity, and the window by
+     * its pyramid, bounds and edge details, so an edge detail that lands
+     * redraws the panel.
+     */
+    private record Fed(AudioClip clip, float[][] audio, PeakWindow peaks, int columns) {
     }
 
     private final Sources sources;
@@ -148,19 +151,19 @@ final class EditorWaveformFeed {
         if (columns < 1) {
             return;
         }
-        Optional<PeakPyramid> peaks = sources.peaks().lookup(audio);
-        ClipSourceFrames.FrameRange window = ClipSourceFrames.rawFrameRange(
+        ClipSourceFrames.FrameRange range = ClipSourceFrames.rawFrameRange(
                 clip, sources.playbackRateHz().getAsDouble(), sources.tempoBpm().getAsDouble());
-        if (peaks.isEmpty() || !(window.lastExclusive() > window.first())) {
+        Optional<PeakWindow> peaks = sources.peaks().window(audio, range.first(), range.lastExclusive());
+        if (peaks.isEmpty() || peaks.get().isEmpty()) {
             // 342-R4: pending or failed peaks show the plain panel, never a word.
             clearWaveform();
             return;
         }
-        Fed next = new Fed(clip, audio, peaks.get(), window.first(), window.lastExclusive(), columns);
+        Fed next = new Fed(clip, audio, peaks.get(), columns);
         if (next.equals(fed)) {
             return;
         }
-        display().setWaveformData(peaks.get().waveform(window.first(), window.lastExclusive(), columns));
+        display().setWaveformData(peaks.get().waveform(columns));
         fed = next;
     }
 

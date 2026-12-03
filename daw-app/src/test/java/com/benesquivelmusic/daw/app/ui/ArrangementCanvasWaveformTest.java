@@ -96,6 +96,29 @@ class ArrangementCanvasWaveformTest {
     }
 
     @Test
+    void aWindowEdgeShowsTheFrameInsideItAndNeverTheOneOutside() throws Exception {
+        // The clip at beat 1 (x 40, 80 px wide) reads frames [25 000, 73 000): both edges off the 64-frame grid.
+        int first = 25_000;
+        int end = first + 2 * FRAMES_PER_BEAT;
+        int lastColumn = 40 + 80 - 1;
+        float[][] outside = new float[1][4 * FRAMES_PER_BEAT];
+        outside[0][first - 1] = 0.9f;
+        outside[0][end] = 0.9f;
+        float[][] inside = new float[1][4 * FRAMES_PER_BEAT];
+        inside[0][first] = 0.9f;
+        inside[0][end - 1] = 0.9f;
+
+        int[] trimmedOff = paint(track(windowed(outside, first)), 48_000.0);
+        int[] keptIn = paint(track(windowed(inside, first)), 48_000.0);
+
+        // Positive impulses draw above the centre row only, so row 60 is the body there.
+        assertThat(peaksAt(trimmedOff, 40, PEAK_ROW, 60)).as("the hit one frame before the window").isFalse();
+        assertThat(peaksAt(trimmedOff, lastColumn, PEAK_ROW, 60)).as("the hit at the window's end").isFalse();
+        assertThat(peaksAt(keptIn, 40, PEAK_ROW, 60)).as("the hit at the window's first frame").isTrue();
+        assertThat(peaksAt(keptIn, lastColumn, PEAK_ROW, 60)).as("the hit at the window's last frame").isTrue();
+    }
+
+    @Test
     void pendingPeaksDrawThePlainBodyWithNoWord() throws Exception {
         float[][] audio = new float[1][4 * FRAMES_PER_BEAT];
         fillLoud(audio, 0, 4 * FRAMES_PER_BEAT);
@@ -167,8 +190,13 @@ class ArrangementCanvasWaveformTest {
             List<Runnable> drains = new ArrayList<>();
             Executor synchronous = Runnable::run;
             ArrangementCanvas canvas = canvas(track, playbackRateHz, new PeakCache(synchronous, drains::add));
-            // The drain the dispatcher runs on the next pulse; it repaints the canvas.
-            List.copyOf(drains).forEach(Runnable::run);
+            // The drains the dispatcher runs on the next pulses: each repaints the canvas, and the repaint
+            // after the pyramid lands asks for the window edges' details.
+            while (!drains.isEmpty()) {
+                List<Runnable> pending = List.copyOf(drains);
+                drains.clear();
+                pending.forEach(Runnable::run);
+            }
             return pixels(canvas);
         });
     }
@@ -216,6 +244,13 @@ class ArrangementCanvasWaveformTest {
         if (audio != null) {
             clip.setAudioData(audio);
         }
+        return clip;
+    }
+
+    /** A two-beat clip at beat 1 whose window starts at source frame {@code firstFrame}. */
+    private static AudioClip windowed(float[][] audio, int firstFrame) {
+        AudioClip clip = clip("Hit", 1.0, 2.0, audio);
+        clip.setSourceOffsetBeats(firstFrame / (double) FRAMES_PER_BEAT);
         return clip;
     }
 

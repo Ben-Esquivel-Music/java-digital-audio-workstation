@@ -235,6 +235,12 @@ public final class GlueClipsAction implements UndoableAction {
      * envelope that plays each half's own gain over its own window, stepping
      * from the first's level at frame {@code J - 1} to the second's at the
      * junction frame {@code J}, the first frame playback reads for the second.
+     *
+     * <p>Exact for {@code LINEAR} segments only. A curved segment
+     * ({@code EXPONENTIAL} or {@code S_CURVE}, which only a project file can
+     * hold) cut by the junction is not kept: the second half's restarts at
+     * {@code J}, and a cut {@code S_CURVE} in the first half is reshaped up to
+     * {@code J - 1} (342-R39).</p>
      */
     private ClipGainEnvelope mergedEnvelope() {
         ClipGainEnvelope firstEnvelope = first.getGainEnvelope();

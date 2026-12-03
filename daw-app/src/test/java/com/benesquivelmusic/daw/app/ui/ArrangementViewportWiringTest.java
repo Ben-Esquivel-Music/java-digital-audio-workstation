@@ -2,7 +2,7 @@ package com.benesquivelmusic.daw.app.ui;
 
 import com.benesquivelmusic.daw.app.ui.display.WaveformDisplay;
 import com.benesquivelmusic.daw.app.ui.peaks.PeakCache;
-import com.benesquivelmusic.daw.app.ui.peaks.PeakPyramid;
+import com.benesquivelmusic.daw.app.ui.peaks.PeakWindow;
 import com.benesquivelmusic.daw.app.ui.vm.TransportVM;
 import com.benesquivelmusic.daw.core.transport.Transport;
 
@@ -74,8 +74,8 @@ class ArrangementViewportWiringTest {
                 .as("the canvas's tempo is the transport's").contains("getTempo");
 
         // The analyzer display also calls setWaveformData, so the caller has to be the feed itself.
-        assertThat(invocations(EditorWaveformFeed.class, PeakCache.class)).contains("lookup");
-        assertThat(invocations(EditorWaveformFeed.class, PeakPyramid.class)).contains("waveform");
+        assertThat(invocations(EditorWaveformFeed.class, PeakCache.class)).contains("window");
+        assertThat(invocations(EditorWaveformFeed.class, PeakWindow.class)).contains("waveform");
         assertThat(invocations(EditorWaveformFeed.class, WaveformDisplay.class)).contains("setWaveformData");
     }
 

@@ -517,7 +517,10 @@ buffer's identity (`PeakCache`, a weak map), never per source window, and nothin
 invalidated: an edit that changes the audio installs a new buffer, which gets its own
 pyramid. The base level is 64 frames per bucket (`PeakPyramid.BASE_FRAMES_PER_BUCKET`),
 each bucket holding the min and max across all channels and a mean square. Painting
-reads the coarsest level whose bucket is no wider than the frames one pixel covers. The
+reads the coarsest level whose bucket is no wider than the frames one pixel covers. A
+column at a window edge takes only the frames inside the window (`PeakWindow`), the cut
+64-frame bucket from a per-frame detail computed off the FX thread and cached per bucket
+(`BucketDetail`). The
 cache serves the arrangement (main and take lanes) and the Editor panel; Album Assembly
 previews are not fed (no album entry holds audio).*
 
@@ -1080,8 +1083,9 @@ harness reaches its full three-scan strength.
 | Sentinel harness | `daw-app/src/test/.../ui/SourceScanSupport.java` + the `RunLaterConsolidationTest`/`LegacyHardcodedColorAuditTest`/`EveryDialogConformsTest` family |
 | Stale-ruler transport (Book 1's fix) | `ArrangementCanvasFactory.java:49`, `TimelineRuler.java:118`, `MainController.java:1453/2384`, `DawProject.java:129` |
 
-*As built in story 342: the peak cache is `daw-app/.../ui/peaks/PeakPyramid.java` and
-`PeakCache.java`, and `ClipWaveformRenderer` no longer reads samples. The Editor's
+*As built in story 342: the peak cache is `daw-app/.../ui/peaks/PeakPyramid.java`,
+`PeakCache.java`, `PeakWindow.java` and `BucketDetail.java`, and `ClipWaveformRenderer`
+no longer reads samples. The Editor's
 `AudioEditorView` and its `WaveformDisplay` are fed by `EditorWaveformFeed`; only the
 Album Assembly previews stay empty. `ArrangementCanvas.setSamplesPerBeat` and
 `setSessionRateHz` (the `:175/185` seams) are removed.*

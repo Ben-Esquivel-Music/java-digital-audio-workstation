@@ -770,7 +770,7 @@ public final class ArrangementCanvas extends Pane {
     }
 
     private void drawClips(GraphicsContext gc, double canvasWidth, double canvasHeight) {
-        ClipAudioPaint paint = new ClipAudioPaint(peakCache::lookup, playbackRateHz(), tempoBpm(), gainEnvelopes);
+        ClipAudioPaint paint = new ClipAudioPaint(peakCache::window, playbackRateHz(), tempoBpm(), gainEnvelopes);
         TakeLaneRenderer.Viewport viewport = new TakeLaneRenderer.Viewport(
                 getPixelsPerBeat(), getScrollXBeats(), canvasWidth, canvasHeight);
         for (int i = 0; i < tracks.size(); i++) {

@@ -1,7 +1,5 @@
 package com.benesquivelmusic.daw.app.ui.peaks;
 
-import com.benesquivelmusic.daw.sdk.visualization.WaveformData;
-
 import org.junit.jupiter.api.Test;
 
 import java.util.Random;
@@ -45,22 +43,6 @@ class PeakPyramidTest {
         assertThat(pyramid.read(-640, 0, 64)).isEmpty();
         assertThat(PeakPyramid.of(new float[][]{new float[100], null}).isEmpty())
                 .as("a malformed buffer summarises to nothing, never an exception").isTrue();
-    }
-
-    @Test
-    void theEditorOverviewOfAWindowCarriesEachColumnsPeaksAndTrueRms() {
-        float[][] audio = new float[1][FRAMES];
-        for (int frame = 2_048; frame < 4_096; frame++) {
-            audio[0][frame] = frame % 2 == 0 ? 0.5f : -0.5f;
-        }
-
-        WaveformData overview = PeakPyramid.of(audio).waveform(0, 4_096, 2);
-
-        assertThat(overview.columns()).isEqualTo(2);
-        assertThat(overview.maxValues()[0]).as("the silent first half").isZero();
-        assertThat(overview.maxValues()[1]).isEqualTo(0.5f);
-        assertThat(overview.minValues()[1]).isEqualTo(-0.5f);
-        assertThat(overview.rmsValues()[1]).isCloseTo(0.5f, within(1e-6f));
     }
 
     private static void assertMatchesScan(PeakPyramid pyramid, float[][] audio, int from, int to, int framesPerColumn) {

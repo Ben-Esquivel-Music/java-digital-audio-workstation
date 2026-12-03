@@ -1,7 +1,5 @@
 package com.benesquivelmusic.daw.app.ui.peaks;
 
-import com.benesquivelmusic.daw.sdk.visualization.WaveformData;
-
 import java.util.Optional;
 
 /**
@@ -17,7 +15,9 @@ import java.util.Optional;
  * shortest channel's length, so no channel is read past its end.</p>
  *
  * <p>Immutable and holding no reference to the buffer it summarises, so a
- * cache can key it weakly on that buffer.</p>
+ * cache can key it weakly on that buffer. Views read it only through a
+ * {@link PeakWindow}, which keeps every read inside a clip's source
+ * window.</p>
  */
 public final class PeakPyramid {
 
@@ -91,16 +91,18 @@ public final class PeakPyramid {
 
     /**
      * Summarises the frames {@code [firstFrame, endFrame)}, clamped to
-     * {@code [0, frames)}, at the coarsest level whose bucket is no wider than
-     * {@code framesPerColumn}: below the base level each base bucket is
-     * read whole, never a raw sample.
+     * {@code [0, frames)} and rounded outward to whole buckets of the
+     * coarsest level whose bucket is no wider than {@code framesPerColumn}:
+     * below the base level each base bucket is read whole, never a raw
+     * sample. {@link PeakWindow} calls it only where that rounding stays
+     * inside the window.
      *
      * @param firstFrame      the first frame of the range
      * @param endFrame        the frame after the range
      * @param framesPerColumn the frames one drawn column covers
      * @return the summary, or empty when no frame of the source lies in the range
      */
-    public Optional<Peak> read(double firstFrame, double endFrame, double framesPerColumn) {
+    Optional<Peak> read(double firstFrame, double endFrame, double framesPerColumn) {
         double from = Math.max(0.0, firstFrame);
         double to = Math.min((double) frames, endFrame);
         if (!(from < to)) {
@@ -128,38 +130,8 @@ public final class PeakPyramid {
         return Optional.of(new Peak(min, max, weight == 0L ? 0.0 : weightedSquares / weight));
     }
 
-    /**
-     * The overview of the frames {@code [firstFrame, endFrame)} in
-     * {@code columns} equal columns, for the Editor's waveform display. A
-     * column outside the source is flat and silent.
-     *
-     * @param firstFrame the first frame of the window
-     * @param endFrame   the frame after the window
-     * @param columns    the column count; must be positive
-     * @return the per-column minimum, maximum and RMS
-     * @throws IllegalArgumentException if {@code columns} is not positive
-     */
-    public WaveformData waveform(double firstFrame, double endFrame, int columns) {
-        if (columns <= 0) {
-            throw new IllegalArgumentException("columns must be positive: " + columns);
-        }
-        float[] min = new float[columns];
-        float[] max = new float[columns];
-        float[] rms = new float[columns];
-        double framesPerColumn = (endFrame - firstFrame) / columns;
-        for (int column = 0; column < columns; column++) {
-            double from = firstFrame + column * framesPerColumn;
-            int index = column;
-            read(from, from + framesPerColumn, framesPerColumn).ifPresent(peak -> {
-                min[index] = peak.min();
-                max[index] = peak.max();
-                rms[index] = (float) Math.sqrt(peak.meanSquare());
-            });
-        }
-        return new WaveformData(min, max, rms, columns);
-    }
-
-    private int levelFor(double framesPerColumn) {
+    /** The coarsest level whose bucket is no wider than {@code framesPerColumn}. */
+    int levelFor(double framesPerColumn) {
         int level = 0;
         while (level + 1 < mins.length && bucketFrames(level + 1) <= framesPerColumn) {
             level++;
@@ -167,16 +139,36 @@ public final class PeakPyramid {
         return level;
     }
 
-    private long framesIn(int level, int bucket) {
+    int levelCount() {
+        return mins.length;
+    }
+
+    int bucketCount(int level) {
+        return mins[level].length;
+    }
+
+    float min(int level, int bucket) {
+        return mins[level][bucket];
+    }
+
+    float max(int level, int bucket) {
+        return maxs[level][bucket];
+    }
+
+    float meanSquare(int level, int bucket) {
+        return meanSquares[level][bucket];
+    }
+
+    long framesIn(int level, int bucket) {
         long bucketFrames = bucketFrames(level);
         return Math.min(bucketFrames, frames - bucket * bucketFrames);
     }
 
-    private static long bucketFrames(int level) {
+    static long bucketFrames(int level) {
         return (long) BASE_FRAMES_PER_BUCKET << level;
     }
 
-    private static long shortestChannel(float[][] audio) {
+    static long shortestChannel(float[][] audio) {
         if (audio == null || audio.length == 0) {
             return 0L;
         }
