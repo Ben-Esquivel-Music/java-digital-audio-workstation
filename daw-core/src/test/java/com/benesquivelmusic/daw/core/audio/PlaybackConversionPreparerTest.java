@@ -6,6 +6,10 @@ import com.benesquivelmusic.daw.sdk.audio.SampleRateConverter.QualityTier;
 import com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata;
 import org.junit.jupiter.api.Test;
 
+import java.lang.ref.Reference;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -134,6 +138,62 @@ class PlaybackConversionPreparerTest {
         assertThat(attempts.get()).as("the next sweep queues no retry").isEqualTo(1);
         assertThat(preparer.pendingSources()).isZero();
         assertThat(preparer.failedSources()).isEqualTo(1);
+        Reference.reachabilityFence(tracks);
+    }
+
+    @Test
+    void aRelinkedClipKeepsOnlyItsNewAudiosConversionOnceTheOldAudioIsCollected() throws InterruptedException {
+        SampleRateConversionCache cache = new SampleRateConversionCache();
+        Recorder firstSweep = new Recorder();
+        PlaybackConversionPreparer preparer = preparer(cache,
+                (audio, nativeRateHz, targetRateHz, tier) -> new float[1][480], firstSweep);
+        AudioClip clip = new AudioClip("Vocal", 0.0, 1.0, null);
+        clip.setSourceRateMetadata(AT_44K);
+        List<Track> tracks = List.of(track(clip));
+        ReferenceQueue<float[][]> queue = new ReferenceQueue<>();
+        WeakReference<float[][]> oldAudio = giveAudioAndConvert(clip, tracks, preparer, firstSweep, cache, queue);
+
+        float[][] newAudio = new float[1][441];
+        clip.setAudioData(newAudio);
+        assertThat(awaitCollected(oldAudio, queue)).as("the old audio was collected").isTrue();
+        Recorder secondSweep = new Recorder();
+        secondSweep.preparer.set(preparer);
+        preparer.setListener(secondSweep);
+        preparer.prepare(tracks, 48_000, QualityTier.MEDIUM);
+        secondSweep.await();
+
+        assertThat(cache.size()).as("only the new audio's conversion is kept").isEqualTo(1);
+        assertThat(cache.find(clip.getAudioData(), clip.getSourceRateMetadata(), 48_000, QualityTier.MEDIUM))
+                .isNotNull();
+        Reference.reachabilityFence(newAudio);
+    }
+
+    /**
+     * Gives {@code clip} audio of its own, converts it through a sweep, and
+     * returns a weak reference to that audio and nothing else of it.
+     */
+    private static WeakReference<float[][]> giveAudioAndConvert(AudioClip clip, List<Track> tracks,
+                                                                PlaybackConversionPreparer preparer,
+                                                                Recorder recorder, SampleRateConversionCache cache,
+                                                                ReferenceQueue<float[][]> queue)
+            throws InterruptedException {
+        float[][] audio = new float[1][441];
+        clip.setAudioData(audio);
+        preparer.prepare(tracks, 48_000, QualityTier.MEDIUM);
+        recorder.await();
+        assertThat(cache.find(audio, AT_44K, 48_000, QualityTier.MEDIUM)).isNotNull();
+        return new WeakReference<>(audio, queue);
+    }
+
+    /** Collects until {@code reference} is cleared or 30 s pass; whether it was cleared. */
+    private static boolean awaitCollected(Reference<float[][]> reference, ReferenceQueue<float[][]> queue)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (!reference.refersTo(null) && System.nanoTime() < deadline) {
+            System.gc();
+            queue.remove(100);
+        }
+        return reference.refersTo(null);
     }
 
     @Test

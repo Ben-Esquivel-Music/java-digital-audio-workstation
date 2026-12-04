@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadFactory;
@@ -40,7 +41,14 @@ import java.util.logging.Logger;
  * and failed sets are tied to that generation: whenever a sweep, a job's end
  * or a count read sees it moved, both are cleared first, so an
  * {@link SampleRateConversionCache#invalidateAll()} from anywhere never
- * leaves a buffer stuck as pending or failed.</p>
+ * leaves a buffer stuck as pending or failed. The failed set holds its
+ * buffers weakly: a failed source the session no longer holds leaves it once
+ * collected, without a notification.</p>
+ *
+ * <p>Every sweep and every job first lets the cache
+ * {@linkplain SampleRateConversionCache#releaseCollected() release} the
+ * conversions whose source has been collected, outside this preparer's
+ * lock.</p>
  */
 public final class PlaybackConversionPreparer {
 
@@ -97,9 +105,11 @@ public final class PlaybackConversionPreparer {
     private final Executor jobs;
 
     private final Object lock = new Object();
-    // Guarded by lock, as is bookkeepingGeneration; keyed by buffer identity.
+    // Guarded by lock, as is bookkeepingGeneration; keyed by buffer identity
+    // (an array's equals and hashCode are its identity). Failed is weak: a
+    // failed source the session no longer holds must not stay in memory.
     private final Set<float[][]> pending = Collections.newSetFromMap(new IdentityHashMap<>());
-    private final Set<float[][]> failed = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<float[][]> failed = Collections.newSetFromMap(new WeakHashMap<>());
     private long bookkeepingGeneration;
 
     private volatile int targetRateHz;
@@ -168,6 +178,7 @@ public final class PlaybackConversionPreparer {
      *                          the other arguments
      */
     public void prepare(List<Track> tracks, int targetRateHz, QualityTier tier, long plannedGeneration) {
+        cache.releaseCollected();
         Objects.requireNonNull(tier, "tier must not be null");
         if (targetRateHz <= 0) {
             throw new IllegalArgumentException("targetRateHz must be positive: " + targetRateHz);
@@ -253,6 +264,8 @@ public final class PlaybackConversionPreparer {
     private void run(Job job, long generation) {
         Throwable failure = null;
         try {
+            // Inside the try: a release that runs out of memory must still reach finish, or the source stays pending.
+            cache.releaseCollected();
             float[][] converted = conversion.convert(job.audio(), job.nativeRateHz(), job.targetRateHz(), job.tier());
             cache.store(job.audio(), job.nativeRateHz(), job.targetRateHz(), job.tier(), converted, generation);
         } catch (RuntimeException | Error conversionFailure) {
@@ -338,7 +351,7 @@ public final class PlaybackConversionPreparer {
 
     /**
      * Returns how many sources failed to convert since the cache's generation
-     * last moved.
+     * last moved and have not been collected since.
      *
      * @return the count of failed sources
      */

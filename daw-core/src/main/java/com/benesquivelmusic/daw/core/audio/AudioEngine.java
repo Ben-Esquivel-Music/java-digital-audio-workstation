@@ -1352,6 +1352,12 @@ public final class AudioEngine {
      *             take, which reads no backend, allocates nothing and calls
      *             nothing that can throw inside its fold window; its reader
      *             takes no lock. ALLOWED as a nested class.</li>
+     *         <li>{@link SampleRateConversionCache#invalidateAll()}, from
+     *             {@link #setFormat}, takes the cache's private lock to move
+     *             its generation and publish an empty table. That lock is
+     *             held only to build and publish a table, calls nothing
+     *             outward and takes no other lock, so nothing holding it
+     *             waits for this one. ALLOWED by type.</li>
      *       </ol></li>
      *   <li><strong>How long it can block — the honest budget.</strong> Not
      *       "no unbounded wait". The general truth first, because it is the
@@ -6539,8 +6545,9 @@ public final class AudioEngine {
 
     /**
      * Prepares the new audio a clip was given for playback at the session
-     * rate. The conversion of the clip's old audio, if any, is released with
-     * the project.
+     * rate. The conversion of the clip's old audio, if any, is kept while the
+     * session still holds that audio (the undo history, the clipboard) and is
+     * released after it has been collected.
      *
      * @param clipId the id of the clip whose audio was replaced
      */

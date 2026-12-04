@@ -2483,20 +2483,14 @@ public final class RenderPipeline {
                         }
                     }
                 } else {
-                    // Fill the preallocated scratch buffer, then apply it
-                    // across channels: one segment-walk pass for an
-                    // unconverted buffer, a per-sample lookup at the native
-                    // frame for a conversion. Zero heap allocations on the
-                    // audio thread.
+                    // The preallocated scratch keeps the audio thread free of allocation.
                     if (conversionNativeRateHz == 0) {
                         envelope.fillLinearGains((long) srcStart, gainScratch, copyLength);
                     } else {
                         // Gain points index the clip's own native buffer, not this conversion of it.
                         int sessionRateHz = (int) Math.round(format.sampleRate());
-                        for (int f = 0; f < copyLength; f++) {
-                            gainScratch[f] = (float) envelope.linearAtFrame(
-                                    Math.round((srcStart + f) * (double) conversionNativeRateHz / sessionRateHz));
-                        }
+                        envelope.fillLinearGains((long) srcStart, gainScratch, copyLength,
+                                conversionNativeRateHz, sessionRateHz);
                     }
                     for (int ch = 0; ch < audioChannels; ch++) {
                         for (int f = 0; f < copyLength; f++) {
@@ -2640,9 +2634,8 @@ public final class RenderPipeline {
      * installed {@link SampleRateConversionCache} when the clip's
      * {@link SourceRateMetadata#nativeRateHz()} differs from the session
      * rate, and {@code null} — silence for this block — while that conversion
-     * is not stored. It only looks up: one
-     * {@link java.util.concurrent.ConcurrentHashMap} read, no allocation, no
-     * lock, no conversion.
+     * is not stored. It only looks up: one probe of the cache's published
+     * table, no allocation, no lock, no conversion.
      */
     private float[][] resolveAudioData(AudioClip clip) {
         resolvedConversionNativeRateHz = 0;

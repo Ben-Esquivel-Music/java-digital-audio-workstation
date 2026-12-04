@@ -316,12 +316,8 @@ public final class TrackBouncer {
         if (envelope == null) {
             Arrays.fill(gains, (float) Math.pow(10.0, clip.gainDb() / 20.0));
         } else if (converted) {
-            // 342-R46: each frame reads the stored envelope; a rescaled copy could merge two points and lose a level.
-            int nativeRateHz = metadata.nativeRateHz();
-            for (int f = 0; f < copyLength; f++) {
-                long nativeFrame = Math.round((srcStart + f) * (double) nativeRateHz / sampleRate);
-                gains[f] = (float) envelope.linearAtFrame(nativeFrame);
-            }
+            // 342-R53: each frame reads the stored envelope; a rescaled copy could merge two points and lose a level.
+            envelope.fillLinearGains(srcStart, gains, copyLength, metadata.nativeRateHz(), sampleRate);
         } else {
             envelope.fillLinearGains(srcStart, gains, copyLength);
         }
