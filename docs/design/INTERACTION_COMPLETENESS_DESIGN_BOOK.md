@@ -948,8 +948,9 @@ waveform (fails today); a 44.1 kHz import into a 96 kHz session shows the badge;
 strips align with lanes with an automation lane expanded.
 
 *As built in story 342: an import is converted to the project rate when it is imported
-and carries no rate metadata, so it never shows the badge; a recorded take at another
-rate than the engine's does. The beat-label row and strip and lane alignment were
+and carries a rate record at that rate, so it shows the badge only while the Audio
+Settings rate differs from the project's; a recorded take at another rate than the
+engine's shows it too. The beat-label row and strip and lane alignment were
 delivered by story 341, and Album Assembly previews are not fed.*
 
 **Unblocks.** Stage 7's economy work (the cache it needs now exists); **story 027 —

@@ -209,7 +209,7 @@ final class ClipOverlayRenderer {
             case OFFLINE_PLACEHOLDER -> drawOfflinePlaceholder(gc, clipX, clipY, clipWidth, clipHeight, canvasWidth);
         }
 
-        double envelopeFramesPerBeat = paint.envelopeFramesPerBeat();
+        double envelopeFramesPerBeat = paint.envelopeFramesPerBeat(clip);
         if (envelopeFramesPerBeat > 0.0) {
             paint.gainEnvelopes().apply(clip).ifPresent(env ->
                     ClipGainEnvelopeRenderer.draw(gc, env,

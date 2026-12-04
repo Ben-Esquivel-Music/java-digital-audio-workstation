@@ -20,6 +20,7 @@ import com.benesquivelmusic.daw.core.track.TrackType;
 import com.benesquivelmusic.daw.core.undo.UndoManager;
 import com.benesquivelmusic.daw.sdk.audio.ClipGainEnvelope;
 import com.benesquivelmusic.daw.sdk.audio.CurveShape;
+import com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata;
 import com.benesquivelmusic.daw.sdk.edit.RippleMode;
 
 import javafx.application.Platform;
@@ -1112,6 +1113,41 @@ class ClipInteractionControllerTest {
     }
 
     @Test
+    void aPencilPointOnATakeAtAnotherNativeRateIsStoredAtTheNativeFrameUnderThePointer() throws Exception {
+        AudioClip take = new AudioClip("Take", 0.0, 8.0, null);
+        take.setSourceRateMetadata(SourceRateMetadata.of(44_100, 1));
+        trackWithClip(take);
+        activeTool = EditTool.PENCIL;
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = gainEditingCanvas();   // plays at 48 kHz
+            canvas.fireEvent(mousePressed(80.0, gainY(canvas, 0.0)));   // beat 2
+            canvas.fireEvent(mouseReleased(80.0, gainY(canvas, 0.0)));
+        });
+
+        assertThat(take.gainEnvelope().orElseThrow().breakpoints().getFirst().frameOffsetInClip())
+                .as("beat 2 of the take's own 44.1 kHz buffer, not of the 48 kHz playback")
+                .isEqualTo(44_100L);
+    }
+
+    @Test
+    void aPencilClickOnAFileClipWhoseAudioIsNotLoadedAddsNoPoint() throws Exception {
+        AudioClip loading = new AudioClip("Vocal", 0.0, 8.0, "/audio/vocal.wav");
+        Track track = trackWithClip(loading);
+        activeTool = EditTool.PENCIL;
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = gainEditingCanvas();
+            canvas.fireEvent(mousePressed(80.0, gainY(canvas, 0.0)));   // beat 2
+            canvas.fireEvent(mouseReleased(80.0, gainY(canvas, 0.0)));
+        });
+
+        assertThat(loading.gainEnvelope()).isEmpty();
+        assertThat(track.getClips()).containsExactly(loading);
+        assertThat(undoManager.canUndo()).as("no undo entry").isFalse();
+    }
+
+    @Test
     void draggingTheMiddlePointDownSetsItsLevelAsOneUndoEntryThatUndoesAlone() throws Exception {
         AudioClip clip = new AudioClip("Vocal", 0.0, 8.0, null);
         trackWithClip(clip);
@@ -1297,6 +1333,30 @@ class ClipInteractionControllerTest {
         assertThat(undoManager.canUndo()).isFalse();
         assertThat(lastStatusBarText).isEqualTo(ClipInteractionController.GLUE_NEEDS_SAME_AUDIO
                 + " " + ClipInteractionController.GLUE_SECOND_DOES_NOT_CONTINUE_FIRST);
+    }
+
+    @Test
+    void glueOfTwoUnloadedHalvesThatPlayDifferentGainsIsRefusedWithAReason() throws Exception {
+        Track track = new Track("Track 1", TrackType.AUDIO);
+        AudioClip first = new AudioClip("Part A", 0.0, 4.0, "/audio/a.wav");
+        first.setGainDb(-6.0);
+        AudioClip second = new AudioClip("Part B", 4.0, 4.0, "/audio/a.wav");
+        second.setSourceOffsetBeats(4.0);
+        track.addClip(first);
+        track.addClip(second);
+        tracks.add(track);
+        activeTool = EditTool.GLUE;
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = new ArrangementCanvas();
+            canvas.setTracks(tracks);
+            new ClipInteractionController(canvas, createHost()).install();
+            canvas.fireEvent(mousePressed(160.0, 40.0));
+        });
+
+        assertThat(track.getClips()).containsExactly(first, second);
+        assertThat(undoManager.canUndo()).isFalse();
+        assertThat(lastStatusBarText).isEqualTo(ClipInteractionController.GLUE_NEEDS_LOADED_AUDIO);
     }
 
     // ── Pointer tool (drag via mouse events) ─────────────────────────────────

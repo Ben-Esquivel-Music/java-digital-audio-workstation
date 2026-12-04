@@ -12,8 +12,17 @@ import com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata;
  * {@code RenderPipeline.resolveAudioData}: playback indexes a clip's buffer at
  * {@code (beatInClip + sourceOffsetBeats) × playbackRate × 60 / tempo}, after
  * converting a buffer that carries {@link SourceRateMetadata} to the playback
- * rate, and evaluates the gain envelope in the frames of that converted
- * buffer. It must change whenever that arithmetic changes.</p>
+ * rate. It must change whenever that arithmetic changes.</p>
+ *
+ * <p>A gain point's frame indexes the clip's own attached buffer
+ * ({@link AudioClip#getAudioData()}): native frames for a clip with
+ * {@link SourceRateMetadata}, the frames its waveform is drawn from. So the
+ * envelope's frames per beat are {@link #rawFramesPerBeat} (unknown, so
+ * {@link #envelopeFramesPerBeat} {@code 0}, while a file clip's audio is not
+ * attached), and a reader of a
+ * conversion of the buffer evaluates reader frame {@code r} at native frame
+ * {@code round(r × nativeRate / readerRate)}; a point stays on its audio
+ * sample at any playback rate.</p>
  *
  * <p>The playback rate is the engine's live format rate where an engine
  * exists, else the project rate; the tempo is the transport's first tempo,
@@ -37,6 +46,7 @@ public final class ClipSourceFrames {
     /**
      * Frames of the clip's own buffer per beat: at the native rate when the
      * clip carries {@link SourceRateMetadata}, else at the playback rate.
+     * These are also the frames of the clip's gain envelope.
      *
      * @param clip           the clip
      * @param playbackRateHz the rate playback runs at
@@ -51,16 +61,23 @@ public final class ClipSourceFrames {
     }
 
     /**
-     * Frames per beat in which playback evaluates a clip's gain envelope:
-     * those of the buffer converted to the playback rate.
+     * Frames of the clip's gain envelope per beat, or {@code 0} while a clip
+     * that reads from a file has neither its rate record nor its audio
+     * attached: the rate its points' frames are in is unknown until the
+     * audio attaches, so they may be neither drawn nor edited.
      *
+     * @param clip           the clip
      * @param playbackRateHz the rate playback runs at
      * @param tempoBpm       the tempo playback uses
-     * @return the envelope frames per beat, or {@code 0} for a rate or tempo
-     *         that is not positive
+     * @return the envelope's frames per beat, or {@code 0} when they are
+     *         unknown or the rate or tempo is not positive
      */
-    public static double envelopeFramesPerBeat(double playbackRateHz, double tempoBpm) {
-        return framesPerBeat(playbackRateHz, tempoBpm);
+    public static double envelopeFramesPerBeat(AudioClip clip, double playbackRateHz, double tempoBpm) {
+        boolean readsFromFile = clip.getSourceFilePath() != null || !clip.getSourceSegmentPaths().isEmpty();
+        if (readsFromFile && clip.getSourceRateMetadata() == null && clip.getAudioData() == null) {
+            return 0.0;
+        }
+        return rawFramesPerBeat(clip, playbackRateHz, tempoBpm);
     }
 
     /**

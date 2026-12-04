@@ -215,11 +215,11 @@ public final class AssetRelinker {
      * {@link AudioClip#setSourceSegmentPaths}, which keeps the head
      * invariant), attaches the decoded audio — the same array to every clip
      * of one source (of one bed or object of an ADM file), replacing audio it
-     * already holds, the metadata of a take first — and then calls
-     * {@code invalidator} with the clip's id, so a sample-rate conversion
-     * cached for its old audio is dropped (the application passes the
-     * engine's {@code SampleRateConversionCache::invalidateForClip}). Marks
-     * the project dirty when it re-pointed a clip. Owner thread.
+     * already holds, the metadata first — and then calls {@code invalidator}
+     * with the clip's id, so the new audio is prepared for playback at the
+     * engine's rate (the application passes the engine's
+     * {@code clipAudioReplaced}). Marks the project dirty when it re-pointed
+     * a clip. Owner thread.
      *
      * <p>An ADM clip whose name selects no bed or object of the located file
      * is re-pointed with no audio and is counted in an
@@ -264,7 +264,6 @@ public final class AssetRelinker {
                         silent.add(holder);
                     }
                 }
-                // After the new audio is published: a conversion of the old one is dropped for good.
                 invalidator.accept(clip.getId());
                 relinked.add(clip);
             }

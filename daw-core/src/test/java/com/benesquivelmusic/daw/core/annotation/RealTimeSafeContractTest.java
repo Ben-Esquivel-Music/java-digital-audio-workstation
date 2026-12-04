@@ -1038,10 +1038,6 @@ class RealTimeSafeContractTest {
                 "javac-synthesised default branch of the exhaustive SendTap enum switch — "
                         + "unreachable unless the enum changes under a stale class file");
         RENDER_PATH_ALLOCATION_ALLOWLIST.put(
-                "RenderPipeline#resolveAudioData: invokedynamic get -> com/benesquivelmusic/daw/core/audio/RenderPipeline#lambda$resolveAudioData$0",
-                "pre-existing hole: the SampleRateConversionCache lookup hands a capturing "
-                        + "Supplier per clip per block (flagged by story 318, not fixed)");
-        RENDER_PATH_ALLOCATION_ALLOWLIST.put(
                 "RenderPipeline#scheduleSegmentClicks: new primitive array FLOAT",
                 "story 136's documented bounded per-click allocation on the metronome path "
                         + "(renderBlock's 'Allocation note')");

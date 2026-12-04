@@ -5883,8 +5883,8 @@ final class ProjectLifecycleController {
     }
 
     /**
-     * Sets what drops a relinked clip's cached sample-rate conversions — the
-     * engine's {@code SampleRateConversionCache::invalidateForClip}, wired by
+     * Sets what prepares a relinked clip's new audio for playback — the
+     * engine's {@code AudioEngine::clipAudioReplaced}, wired by
      * {@code MainController} (decision D17).
      *
      * @param invalidator called with the id of each re-pointed clip

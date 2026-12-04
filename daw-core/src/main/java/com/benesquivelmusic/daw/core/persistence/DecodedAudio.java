@@ -76,7 +76,8 @@ sealed interface DecodedAudio permits DecodedAudio.FileAudio, DecodedAudio.TakeA
 
     /**
      * A single file, decoded and converted to the project rate — what its
-     * import held in memory. No {@link SourceRateMetadata} goes with it.
+     * import held in memory — with a {@link SourceRateMetadata} at the
+     * project rate, so playback at another rate converts it.
      *
      * @param audio      the audio at {@code sampleRate}
      * @param sampleRate the project rate, in Hz
@@ -88,7 +89,7 @@ sealed interface DecodedAudio permits DecodedAudio.FileAudio, DecodedAudio.TakeA
 
         @Override
         public Optional<ClipAudio> forClip(String clipName) {
-            return Optional.of(new ClipAudio(audio, sampleRate, null));
+            return Optional.of(new ClipAudio(audio, sampleRate, ClipAudio.recordAt(audio, sampleRate)));
         }
 
         @Override
@@ -177,7 +178,8 @@ sealed interface DecodedAudio permits DecodedAudio.FileAudio, DecodedAudio.TakeA
 
         @Override
         public Optional<ClipAudio> forClip(String clipName) {
-            return audioFor(clipName).map(audio -> new ClipAudio(audio, sampleRate, null));
+            return audioFor(clipName).map(audio -> new ClipAudio(audio, sampleRate,
+                    ClipAudio.recordAt(audio, sampleRate)));
         }
 
         @Override
@@ -223,9 +225,10 @@ sealed interface DecodedAudio permits DecodedAudio.FileAudio, DecodedAudio.TakeA
     }
 
     /**
-     * The audio one clip gets from a decoded source, with the native-rate
-     * metadata that goes with it — {@code null} for a file, whose audio is
-     * at the project rate (D1).
+     * The audio one clip gets from a decoded source, with the rate metadata
+     * that goes with it: the rate its frames are at — the project rate for a
+     * file, the capture rate for a take — and {@code null} only for audio
+     * with no channel, or whose first channel is missing.
      */
     final class ClipAudio {
 
@@ -237,6 +240,11 @@ sealed interface DecodedAudio permits DecodedAudio.FileAudio, DecodedAudio.TakeA
             this.audio = audio;
             this.sampleRate = sampleRate;
             this.metadata = metadata;
+        }
+
+        private static SourceRateMetadata recordAt(float[][] audio, int sampleRate) {
+            return audio.length == 0 || audio[0] == null ? null
+                    : new SourceRateMetadata(sampleRate, audio.length, audio[0].length);
         }
 
         /**

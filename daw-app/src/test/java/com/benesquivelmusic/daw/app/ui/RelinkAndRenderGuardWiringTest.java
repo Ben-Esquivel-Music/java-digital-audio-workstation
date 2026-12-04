@@ -34,9 +34,9 @@ class RelinkAndRenderGuardWiringTest {
         String code = code("MainController.java");
 
         assertThat(methodBody(code, "privatevoidcreateProjectLifecycleController()"))
-                .as("the engine's SRC cache drops a relinked clip's conversions")
+                .as("the engine prepares a relinked clip's new audio for playback")
                 .contains("projectLifecycleController.setClipConversionInvalidator("
-                        + "audioEngine.getSampleRateConversionCache()::invalidateForClip);")
+                        + "audioEngine::clipAudioReplaced);")
                 .as("the menu re-syncs when the open's audio changes")
                 .contains("projectLifecycleController.openProjectAudio().addChangeListener(this::syncMenuStateIfPresent);");
         assertThat(methodBody(code, "privatevoidcreateMenuBar()"))

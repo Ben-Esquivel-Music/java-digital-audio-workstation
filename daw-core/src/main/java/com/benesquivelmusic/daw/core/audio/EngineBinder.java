@@ -213,6 +213,11 @@ public final class EngineBinder {
             long newEpoch = epoch.incrementAndGet();
             engine.setGraph(project.getTransport(), project.getMixer(),
                     List.copyOf(project.getTracks()), newEpoch);
+            // Every project door passes here: the previous project's
+            // conversions, and the buffers they hold, go with it. After the
+            // publish, so a sweep that read the old tracks planned under the
+            // old generation and is dropped.
+            engine.releasePlaybackConversions();
 
             refreshPerformanceMonitor();
 

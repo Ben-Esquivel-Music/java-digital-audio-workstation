@@ -37,6 +37,8 @@ class RenderInPlaceServiceTest {
         float[][] data = result.renderedClip().getAudioData();
         assertThat(data[0]).hasSize(SAMPLE_RATE / 2).containsOnly(0.6f);
         assertThat(data[1]).containsOnly(0.6f);
+        assertThat(result.renderedClip().getSourceRateMetadata().nativeRateHz())
+                .as("the rendered audio is recorded at the render's rate").isEqualTo(SAMPLE_RATE);
     }
 
     @Test

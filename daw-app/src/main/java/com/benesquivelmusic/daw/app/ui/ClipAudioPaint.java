@@ -44,12 +44,14 @@ record ClipAudioPaint(WindowPeaks peaks, double playbackRateHz, double tempoBpm,
     }
 
     /**
-     * Returns the frames per beat in which playback evaluates a clip's gain
-     * envelope.
+     * Returns the frames per beat of a clip's gain envelope: those of the
+     * clip's own buffer, the frames its waveform is drawn from.
      *
-     * @return the envelope frames per beat, {@code 0} when the rate or tempo is unknown
+     * @param clip the clip
+     * @return the envelope frames per beat, {@code 0} when the rate or tempo is unknown or a file
+     *         clip's audio is not attached
      */
-    double envelopeFramesPerBeat() {
-        return ClipSourceFrames.envelopeFramesPerBeat(playbackRateHz, tempoBpm);
+    double envelopeFramesPerBeat(AudioClip clip) {
+        return ClipSourceFrames.envelopeFramesPerBeat(clip, playbackRateHz, tempoBpm);
     }
 }

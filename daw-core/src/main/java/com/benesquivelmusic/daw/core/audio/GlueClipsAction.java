@@ -59,22 +59,25 @@ public final class GlueClipsAction implements UndoableAction {
      * @param track          the track containing both clips
      * @param first          the earlier clip (by start beat)
      * @param second         the later clip (by start beat)
-     * @param playbackRateHz the rate playback runs at, in whose frames the
-     *                       merged gain envelope is built
+     * @param playbackRateHz the rate playback runs at; the merged gain
+     *                       envelope is built in frames of the clips' own
+     *                       buffer, so this matters only for a clip without
+     *                       a native rate, whose buffer is at this rate
      * @param tempoBpm       the tempo playback uses
      * @throws IllegalArgumentException if the clips are the same instance, are not
      *         in order, are not adjacent (i.e. the first clip's end beat does not
      *         approximately equal the second clip's start beat), do not share
      *         the same source file path, source segment list and audio data
-     *         buffer, or the second does not continue the first's source
-     *         ({@link #continuesSource})
+     *         buffer, the second does not continue the first's source
+     *         ({@link #continuesSource}), or their gain junction is not
+     *         known ({@link #gainJunctionIsKnown})
      */
     public GlueClipsAction(Track track, AudioClip first, AudioClip second,
                            double playbackRateHz, double tempoBpm) {
         this.track = Objects.requireNonNull(track, "track must not be null");
         this.first = Objects.requireNonNull(first, "first must not be null");
         this.second = Objects.requireNonNull(second, "second must not be null");
-        this.envelopeFramesPerBeat = ClipSourceFrames.envelopeFramesPerBeat(playbackRateHz, tempoBpm);
+        this.envelopeFramesPerBeat = ClipSourceFrames.envelopeFramesPerBeat(first, playbackRateHz, tempoBpm);
 
         if (first == second) {
             throw new IllegalArgumentException("first and second must be distinct clip instances");
@@ -106,6 +109,34 @@ public final class GlueClipsAction implements UndoableAction {
             throw new IllegalArgumentException(
                     "second clip must continue the first's source to be glued");
         }
+        if (!gainJunctionIsKnown(first, second, playbackRateHz, tempoBpm)) {
+            throw new IllegalArgumentException(
+                    "clips that play different gains cannot be glued before their audio is attached");
+        }
+    }
+
+    /**
+     * Whether the merged clip's gain can be built: it needs no junction (one
+     * envelope both share, or none and the same {@code gainDb}), or the
+     * frames the junction is counted in are known
+     * ({@link ClipSourceFrames#envelopeFramesPerBeat}).
+     *
+     * @param first          the earlier clip
+     * @param second         the later clip
+     * @param playbackRateHz the rate playback runs at
+     * @param tempoBpm       the tempo playback uses
+     * @return whether a glue would keep each half's gain where it plays
+     */
+    public static boolean gainJunctionIsKnown(AudioClip first, AudioClip second,
+                                              double playbackRateHz, double tempoBpm) {
+        return needsNoJunction(first, second)
+                || ClipSourceFrames.envelopeFramesPerBeat(first, playbackRateHz, tempoBpm) > 0.0;
+    }
+
+    private static boolean needsNoJunction(AudioClip first, AudioClip second) {
+        ClipGainEnvelope firstEnvelope = first.getGainEnvelope();
+        return firstEnvelope == second.getGainEnvelope()
+                && (firstEnvelope != null || first.getGainDb() == second.getGainDb());
     }
 
     /**
@@ -234,7 +265,7 @@ public final class GlueClipsAction implements UndoableAction {
      * share, or none when both play the same {@code gainDb}; otherwise an
      * envelope that plays each half's own gain over its own window, stepping
      * from the first's level at frame {@code J - 1} to the second's at the
-     * junction frame {@code J}, the first frame playback reads for the second.
+     * junction frame {@code J}, the second's first frame of the shared buffer.
      *
      * <p>Exact for {@code LINEAR} segments only. A curved segment
      * ({@code EXPONENTIAL} or {@code S_CURVE}, which only a project file can
@@ -245,8 +276,7 @@ public final class GlueClipsAction implements UndoableAction {
     private ClipGainEnvelope mergedEnvelope() {
         ClipGainEnvelope firstEnvelope = first.getGainEnvelope();
         ClipGainEnvelope secondEnvelope = second.getGainEnvelope();
-        if (firstEnvelope == secondEnvelope
-                && (firstEnvelope != null || first.getGainDb() == second.getGainDb())) {
+        if (needsNoJunction(first, second)) {
             return firstEnvelope;
         }
         long junction = Math.round(second.getSourceOffsetBeats() * envelopeFramesPerBeat);

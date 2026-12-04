@@ -21,7 +21,6 @@ import com.benesquivelmusic.daw.core.track.Track;
 import com.benesquivelmusic.daw.core.undo.CompoundUndoableAction;
 import com.benesquivelmusic.daw.core.undo.UndoManager;
 import com.benesquivelmusic.daw.core.undo.UndoableAction;
-import com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata;
 import com.benesquivelmusic.daw.sdk.edit.RippleMode;
 
 import java.util.ArrayList;
@@ -761,15 +760,11 @@ final class ClipEditController {
     }
 
     /**
-     * Estimates a clip's source duration in seconds, preferring its
-     * {@link SourceRateMetadata} when available and falling back to the
-     * timeline duration converted via the project tempo.
+     * The clip's own length in seconds, from its timeline duration and the
+     * project tempo — not its source's length, which a trimmed clip does not
+     * play whole.
      */
     private double estimateClipSeconds(AudioClip clip) {
-        SourceRateMetadata meta = clip.getSourceRateMetadata();
-        if (meta != null && meta.framesPerChannel() > 0 && meta.nativeRateHz() > 0) {
-            return (double) meta.framesPerChannel() / meta.nativeRateHz();
-        }
         double bpm = deps.project().get().getTransport().getTempo();
         if (bpm > 0) {
             return clip.getDurationBeats() * 60.0 / bpm;

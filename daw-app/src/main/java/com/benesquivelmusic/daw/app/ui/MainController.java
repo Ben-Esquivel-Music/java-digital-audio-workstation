@@ -1877,6 +1877,9 @@ public final class MainController {
         // Strip + disk scan + checkpoint listener BEFORE the lifecycle
         // controller, which now reports save status through the model.
         createSessionStatusStrip();
+        audioEngine.setPlaybackPreparationListener(PlaybackPreparationStatus.of(
+                audioEngine.getPlaybackConversionPreparer(), dispatcher(), projectOperationProgress,
+                statusBarLabel::setText, windowNotifications::notify));
         createProjectLifecycleController();
         createExitCoordinator();
         createAnimationController();
@@ -3062,12 +3065,11 @@ public final class MainController {
         // Story 333 — New creates its project's folder off the FX thread, after the UI was rebuilt for the
         // new project: the folder-dependent part of that rebuild follows once the folder exists.
         projectLifecycleController.setProjectFolderChangedHook(this::projectFolderChanged);
-        // Story 329 (D17) — a relink replaces a clip's audio, so the engine's
-        // cached sample-rate conversions of the old audio are dropped. The
-        // engine is built once, so its cache is captured once.
+        // Story 329 (D17) — a relink replaces a clip's audio, so the engine
+        // prepares the new audio for playback. The engine is built once, so
+        // it is captured once.
         if (audioEngine != null) {
-            projectLifecycleController.setClipConversionInvalidator(
-                    audioEngine.getSampleRateConversionCache()::invalidateForClip);
+            projectLifecycleController.setClipConversionInvalidator(audioEngine::clipAudioReplaced);
         }
         // Story 329 (D15) — "Relink Missing Assets…" follows the open's report.
         // The owner lives as long as this controller: the listener is never removed.
@@ -6971,6 +6973,8 @@ public final class MainController {
      * so the added null-guard only short-circuits the pre-init window.</p>
      */
     private void repaintArrangementCanvas() {
+        // Every way audio reaches a track passes here; the sweep is cheap and returns at once.
+        if (audioEngine != null) audioEngine.preparePlaybackConversions();
         if (editorWaveformFeed != null) editorWaveformFeed.refresh();
         if (arrangementCanvas == null || projectVM == null) return;
         arrangementCanvas.setTracks(projectVM.getTracks());

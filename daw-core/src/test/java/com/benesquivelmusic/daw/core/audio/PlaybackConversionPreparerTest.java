@@ -1,0 +1,211 @@
+package com.benesquivelmusic.daw.core.audio;
+
+import com.benesquivelmusic.daw.core.track.Track;
+import com.benesquivelmusic.daw.core.track.TrackType;
+import com.benesquivelmusic.daw.sdk.audio.SampleRateConverter.QualityTier;
+import com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class PlaybackConversionPreparerTest {
+
+    private static final SourceRateMetadata AT_44K = new SourceRateMetadata(44_100, 1, 441);
+
+    private static AudioClip clip(String name, float[][] audio) {
+        AudioClip clip = new AudioClip(name, 0.0, 1.0, null);
+        clip.setSourceRateMetadata(AT_44K);
+        clip.setAudioData(audio);
+        return clip;
+    }
+
+    private static Track track(AudioClip... clips) {
+        Track track = new Track("T", TrackType.AUDIO);
+        for (AudioClip clip : clips) {
+            track.addClip(clip);
+        }
+        return track;
+    }
+
+    /** A listener that counts down when nothing is pending, and records a failure. */
+    private static final class Recorder implements PlaybackConversionPreparer.Listener {
+        private final AtomicReference<PlaybackConversionPreparer> preparer = new AtomicReference<>();
+        private final CountDownLatch settled = new CountDownLatch(1);
+        private final AtomicInteger failures = new AtomicInteger();
+        private final AtomicReference<String> failure = new AtomicReference<>();
+
+        @Override
+        public void stateChanged() {
+            PlaybackConversionPreparer current = preparer.get();
+            if (current != null && current.pendingSources() == 0) {
+                settled.countDown();
+            }
+        }
+
+        @Override
+        public void conversionFailed(String firstClipName, int otherClipsSharing, int targetRateHz, String reason) {
+            failures.incrementAndGet();
+            failure.set(firstClipName + "|" + otherClipsSharing + "|" + targetRateHz + "|" + reason);
+        }
+
+        void await() throws InterruptedException {
+            assertThat(settled.await(30, TimeUnit.SECONDS)).as("the preparation settled").isTrue();
+        }
+    }
+
+    private static PlaybackConversionPreparer preparer(SampleRateConversionCache cache,
+                                                       PlaybackConversionPreparer.Conversion conversion,
+                                                       Recorder recorder) {
+        PlaybackConversionPreparer preparer = new PlaybackConversionPreparer(cache, conversion);
+        recorder.preparer.set(preparer);
+        preparer.setListener(recorder);
+        return preparer;
+    }
+
+    @Test
+    void aClipNeedingConversionIsConvertedOffTheCallingThreadAndThenFound() throws InterruptedException {
+        SampleRateConversionCache cache = new SampleRateConversionCache();
+        AtomicReference<Thread> convertingThread = new AtomicReference<>();
+        Recorder recorder = new Recorder();
+        PlaybackConversionPreparer preparer = preparer(cache, (audio, nativeRateHz, targetRateHz, tier) -> {
+            convertingThread.set(Thread.currentThread());
+            return new float[1][480];
+        }, recorder);
+        AudioClip clip = clip("Vocal", new float[1][441]);
+
+        preparer.prepare(List.of(track(clip)), 48_000, QualityTier.MEDIUM);
+        recorder.await();
+
+        assertThat(convertingThread.get()).isNotNull().isNotSameAs(Thread.currentThread());
+        assertThat(cache.find(clip.getAudioData(), clip.getSourceRateMetadata(), 48_000, QualityTier.MEDIUM))
+                .hasNumberOfRows(1);
+        assertThat(cache.find(clip.getAudioData(), clip.getSourceRateMetadata(), 48_000, QualityTier.MEDIUM)[0])
+                .hasSize(480);
+        assertThat(preparer.failedSources()).isZero();
+    }
+
+    @Test
+    void twoClipsSharingABufferMakeOneConversion() throws InterruptedException {
+        SampleRateConversionCache cache = new SampleRateConversionCache();
+        AtomicInteger conversions = new AtomicInteger();
+        Recorder recorder = new Recorder();
+        PlaybackConversionPreparer preparer = preparer(cache, (audio, nativeRateHz, targetRateHz, tier) -> {
+            conversions.incrementAndGet();
+            return new float[1][480];
+        }, recorder);
+        float[][] shared = new float[1][441];
+        AudioClip left = clip("Left half", shared);
+        AudioClip right = clip("Right half", shared);
+
+        preparer.prepare(List.of(track(left), track(right)), 48_000, QualityTier.MEDIUM);
+        recorder.await();
+
+        assertThat(conversions.get()).isEqualTo(1);
+        assertThat(cache.find(right.getAudioData(), right.getSourceRateMetadata(), 48_000, QualityTier.MEDIUM))
+                .isNotNull();
+    }
+
+    @Test
+    void aFailedConversionIsReportedOnceAndNotQueuedAgain() throws InterruptedException {
+        SampleRateConversionCache cache = new SampleRateConversionCache();
+        AtomicInteger attempts = new AtomicInteger();
+        Recorder recorder = new Recorder();
+        PlaybackConversionPreparer preparer = preparer(cache, (audio, nativeRateHz, targetRateHz, tier) -> {
+            attempts.incrementAndGet();
+            throw new OutOfMemoryError("Java heap space");
+        }, recorder);
+        float[][] shared = new float[1][441];
+        List<Track> tracks = List.of(track(clip("Drums", shared), clip("Drums.1", shared), clip("Drums.2", shared)));
+
+        preparer.prepare(tracks, 48_000, QualityTier.MEDIUM);
+        recorder.await();
+        preparer.prepare(tracks, 48_000, QualityTier.MEDIUM);
+
+        assertThat(recorder.failures.get()).isEqualTo(1);
+        assertThat(recorder.failure.get()).isEqualTo("Drums|2|48000|not enough memory");
+        assertThat(attempts.get()).as("the next sweep queues no retry").isEqualTo(1);
+        assertThat(preparer.pendingSources()).isZero();
+        assertThat(preparer.failedSources()).isEqualTo(1);
+    }
+
+    @Test
+    void aSweepPlannedBeforeTheGenerationMovedQueuesNothingAndTheNextConvertsAtTheNewRate()
+            throws InterruptedException {
+        SampleRateConversionCache cache = new SampleRateConversionCache();
+        List<Integer> targets = new CopyOnWriteArrayList<>();
+        Recorder recorder = new Recorder();
+        PlaybackConversionPreparer preparer = preparer(cache, (audio, nativeRateHz, targetRateHz, tier) -> {
+            targets.add(targetRateHz);
+            return new float[1][960];
+        }, recorder);
+        AudioClip clip = clip("Keys", new float[1][441]);
+        List<Track> tracks = List.of(track(clip));
+        long plannedAtTheOldRate = cache.generation();
+        cache.invalidateAll();   // the rate change lands after the sweep read the old rate
+
+        preparer.prepare(tracks, 48_000, QualityTier.MEDIUM, plannedAtTheOldRate);
+        assertThat(preparer.pendingSources()).as("the stale sweep queued nothing").isZero();
+        preparer.prepare(tracks, 96_000, QualityTier.MEDIUM, cache.generation());
+        recorder.await();
+
+        assertThat(targets).as("only the new rate was converted").containsExactly(96_000);
+        assertThat(cache.find(clip.getAudioData(), clip.getSourceRateMetadata(), 96_000, QualityTier.MEDIUM))
+                .isNotNull();
+    }
+
+    @Test
+    void aJobQueuedBeforeInvalidateAllStoresNothing() throws InterruptedException {
+        SampleRateConversionCache cache = new SampleRateConversionCache();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean returned = new AtomicBoolean();
+        CountDownLatch finished = new CountDownLatch(1);
+        PlaybackConversionPreparer preparer = new PlaybackConversionPreparer(cache,
+                (audio, nativeRateHz, targetRateHz, tier) -> {
+                    entered.countDown();
+                    try {
+                        release.await();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                    returned.set(true);
+                    return new float[1][480];
+                });
+        preparer.setListener(new PlaybackConversionPreparer.Listener() {
+            @Override
+            public void stateChanged() {
+                if (returned.get()) {
+                    finished.countDown();
+                }
+            }
+
+            @Override
+            public void conversionFailed(String firstClipName, int otherClipsSharing, int targetRateHz,
+                                         String reason) {
+            }
+        });
+        AudioClip clip = clip("Bass", new float[1][441]);
+
+        try {
+            preparer.prepare(List.of(track(clip)), 48_000, QualityTier.MEDIUM);
+            assertThat(entered.await(30, TimeUnit.SECONDS)).isTrue();
+            cache.invalidateAll();
+        } finally {
+            release.countDown();
+        }
+        assertThat(finished.await(30, TimeUnit.SECONDS)).as("the job ended").isTrue();
+
+        assertThat(cache.find(clip.getAudioData(), clip.getSourceRateMetadata(), 48_000, QualityTier.MEDIUM))
+                .isNull();
+        assertThat(cache.size()).isZero();
+        assertThat(preparer.pendingSources()).as("no buffer is left pending").isZero();
+    }
+}

@@ -231,10 +231,13 @@ class GlueClipsActionTest {
 
     @Test
     void shouldPreserveSourceOffsetAndGain() {
+        float[][] buffer = new float[1][10 * (int) FRAMES_PER_BEAT];
         AudioClip first = new AudioClip("A", 0.0, 4.0, "/audio/a.wav");
+        first.setAudioData(buffer);
         first.setSourceOffsetBeats(2.0);
         first.setGainDb(-3.0);
         AudioClip second = new AudioClip("B", 4.0, 4.0, "/audio/a.wav");
+        second.setAudioData(buffer);
         second.setSourceOffsetBeats(6.0);
         track.addClip(first);
         track.addClip(second);

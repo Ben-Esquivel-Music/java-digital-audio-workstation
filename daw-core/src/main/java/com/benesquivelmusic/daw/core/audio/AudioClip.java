@@ -471,13 +471,15 @@ public final class AudioClip implements TimelineRegion, Clip {
     }
 
     /**
-     * Returns this clip's native sample-rate metadata, or {@code null}
-     * if the clip is treated as native-rate-equals-session-rate.
+     * Returns the rate this clip's audio frames are at — the project rate
+     * for an imported or reopened file, the capture rate for a recorded take
+     * — or {@code null} when the clip is treated as playing at the session
+     * rate (a clip with no audio, or one built by hand).
      *
-     * <p>The render pipeline consults this value to decide whether to
-     * perform just-in-time sample-rate conversion (via
-     * {@link com.benesquivelmusic.daw.sdk.audio.SampleRateConverter})
-     * when the session rate differs from the clip's native rate.</p>
+     * <p>When the session rate differs from this rate, the render pipeline
+     * plays the conversion made ahead of playback (see
+     * {@link PlaybackConversionPreparer}), and the clip is silent while
+     * that conversion is not ready.</p>
      *
      * @return the source-rate metadata, or {@code null} if absent
      */

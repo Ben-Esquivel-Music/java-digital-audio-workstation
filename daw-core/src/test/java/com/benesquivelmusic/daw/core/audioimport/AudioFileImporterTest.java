@@ -5,6 +5,7 @@ import com.benesquivelmusic.daw.core.export.FlacExporter;
 import com.benesquivelmusic.daw.core.export.WavExporter;
 import com.benesquivelmusic.daw.core.project.DawProject;
 import com.benesquivelmusic.daw.core.track.Track;
+import com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata;
 import com.benesquivelmusic.daw.sdk.export.AudioMetadata;
 import com.benesquivelmusic.daw.sdk.export.DitherType;
 import org.junit.jupiter.api.BeforeEach;
@@ -130,6 +131,8 @@ class AudioFileImporterTest {
         int expectedFrames = (int) Math.round(0.5 * 44100);
         int actualFrames = result.clip().getAudioData()[0].length;
         assertThat(Math.abs(actualFrames - expectedFrames)).isLessThan(100);
+        assertThat(result.clip().getSourceRateMetadata()).as("the project rate its frames are at")
+                .isEqualTo(new SourceRateMetadata(44100, result.clip().getAudioData().length, actualFrames));
     }
 
     @Test

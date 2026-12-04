@@ -292,21 +292,36 @@ class TrackBouncerTest {
     }
 
     /**
-     * 342-R45: a take with a native rate is ridden in the frames of the
-     * buffer playback reads, so its export at another rate reaches each gain
-     * point at the beat where the person heard it.
+     * 342-R52: a take's gain points name frames of its own native buffer,
+     * so a bounce at another rate keeps each point on the same audio: a
+     * point at native frame N acts at bounce frame N × bounceRate / nativeRate.
      */
     @Test
-    void aTakesGainRideIsExportedAtTheBeatsPlaybackRodeItAt() {
-        Track track = rideTrack(SourceRateMetadata.of(96_000, 1));
+    void aTakeAtAnotherNativeRateKeepsItsGainRideOnItsOwnAudio() {
+        int nativeRate = 48_000;
+        int bounceRate = 96_000;
+        float[][] data = new float[1][nativeRate];
+        Arrays.fill(data[0], 0.5f);
+        AudioClip clip = new AudioClip("ride", 0.0, 2.0, null);
+        clip.setAudioData(data);
+        clip.setSourceRateMetadata(SourceRateMetadata.of(nativeRate, 1));
+        clip.setGainEnvelope(new ClipGainEnvelope(List.of(
+                new ClipGainEnvelope.BreakpointDb(0L, 0.0, CurveShape.LINEAR),
+                new ClipGainEnvelope.BreakpointDb(24_000L, -12.0, CurveShape.LINEAR))));
+        Track track = new Track("Audio 1", TrackType.AUDIO);
+        track.addClip(clip);
 
-        float[][] result = TrackBouncer.bounce(track, 96_000, TEMPO, 1, 48_000,
-                new SampleRateConversionCache(), SampleRateConverter.QualityTier.MEDIUM);
+        SampleRateConversionCache playbackConversions = new SampleRateConversionCache();
+        float[][] result = TrackBouncer.bounce(track, bounceRate, TEMPO, 1,
+                playbackConversions, SampleRateConverter.QualityTier.MEDIUM);
 
-        assertThat(gainDb(result, 48_000)).as("beat 1, where the ride reaches -12 dB")
-                .isCloseTo(-12.0, offset(0.001));
-        assertThat(gainDb(result, 24_000)).as("beat 0.5, half-way down the ride")
-                .isCloseTo(-6.0, offset(0.001));
+        assertThat(playbackConversions.size()).as("the bounce stores nothing in playback's cache").isZero();
+        float[] converted = SampleRateConverter.of(SampleRateConverter.QualityTier.MEDIUM)
+                .process(data[0], nativeRate, bounceRate);
+        assertThat(result[0][48_000]).as("native frame 24000's -12 dB acts at bounce frame 48000")
+                .isCloseTo(converted[48_000] * (float) Math.pow(10.0, -12.0 / 20.0), offset(1e-6f));
+        assertThat(result[0][24_000]).as("native frame 12000, half-way down the ride, at bounce frame 24000")
+                .isCloseTo(converted[24_000] * (float) Math.pow(10.0, -6.0 / 20.0), offset(1e-6f));
     }
 
     /**
@@ -315,12 +330,12 @@ class TrackBouncerTest {
      */
     @Test
     void aClipWithoutANativeRateKeepsItsGainRideOnTheSameSamples() {
-        Track track = rideTrack(null);
+        Track track = rideTrack();
         ClipGainEnvelope ride = track.getClips().getFirst().getGainEnvelope();
         float[] gains = new float[2 * 48_000];
         ride.fillLinearGains(0L, gains, gains.length);
 
-        float[][] result = TrackBouncer.bounce(track, 96_000, TEMPO, 1, 48_000,
+        float[][] result = TrackBouncer.bounce(track, 96_000, TEMPO, 1,
                 new SampleRateConversionCache(), SampleRateConverter.QualityTier.MEDIUM);
 
         for (int frame : new int[] {0, 12_000, 24_000, 36_000, 48_000, 72_000, 95_999}) {
@@ -328,23 +343,18 @@ class TrackBouncerTest {
         }
     }
 
-    /** Two beats at 96 kHz of a constant 0.5, ridden from 0 dB to -12 dB over beat 1 in 48 kHz frames. */
-    private static Track rideTrack(SourceRateMetadata metadata) {
+    /** Two beats at 96 kHz of a constant 0.5 with no native rate, ridden from 0 dB to -12 dB by frame 24000. */
+    private static Track rideTrack() {
         float[][] data = new float[1][2 * 48_000];
         Arrays.fill(data[0], 0.5f);
         AudioClip clip = new AudioClip("ride", 0.0, 2.0, null);
         clip.setAudioData(data);
-        clip.setSourceRateMetadata(metadata);
         clip.setGainEnvelope(new ClipGainEnvelope(List.of(
                 new ClipGainEnvelope.BreakpointDb(0L, 0.0, CurveShape.LINEAR),
                 new ClipGainEnvelope.BreakpointDb(24_000L, -12.0, CurveShape.LINEAR))));
         Track track = new Track("Audio 1", TrackType.AUDIO);
         track.addClip(clip);
         return track;
-    }
-
-    private static double gainDb(float[][] bounced, int frame) {
-        return 20.0 * Math.log10(bounced[0][frame] / 0.5);
     }
 
     @Test

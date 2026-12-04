@@ -50,12 +50,16 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Handler;
@@ -284,14 +288,17 @@ class ArrangementEditsAreRefusedWhileProjectActionsAreNotAllowedTest {
 
     private void wavExportAfterItsChooser() throws Exception {
         File target = workspace.resolve("vox.wav").toFile();
-        assertThat(onFx(() -> rig.controller.exportTrackAsWav(rig.vox, target))).as("refused").isFalse();
+        CompletableFuture<Void> refused = onFx(() -> rig.controller.exportTrackAsWav(rig.vox, target));
+        assertThat(refused).as("refused: nothing runs").isDone();
         assertThat(target).doesNotExist();
         assertThat(infoLines()).containsExactly("The WAV export of “Vox” to “" + target.getAbsolutePath()
                 + "” was not written: the project could not be edited.");
         assertNothingElseHappened();
 
         rig.allowed.set(true);
-        assertThat(onFx(() -> rig.controller.exportTrackAsWav(rig.vox, target))).as("admitted").isTrue();
+        await(onFx(() -> rig.controller.exportTrackAsWav(rig.vox, target)));
+        assertThat(onFx(() -> rig.notifications.getEntries())).as("admitted: the export reports its outcome")
+                .isNotEmpty();
     }
 
     private void midiExportAfterItsChooser() throws Exception {
@@ -366,7 +373,7 @@ class ArrangementEditsAreRefusedWhileProjectActionsAreNotAllowedTest {
         rig.allowed.set(true);
         File target = workspace.resolve("take.wav").toFile();
 
-        assertThat(onFx(() -> rig.controller.exportTrackAsWav(rig.vox, target))).as("admitted").isTrue();
+        await(onFx(() -> rig.controller.exportTrackAsWav(rig.vox, target)));
 
         float[][] written = WavFileReader.read(target.toPath()).audioData();
         int framesPerBeat = (int) Math.round(FORMAT.sampleRate() * 60.0 / tempo);
@@ -378,17 +385,14 @@ class ArrangementEditsAreRefusedWhileProjectActionsAreNotAllowedTest {
     }
 
     /**
-     * 342-R45, R50: while the engine runs at another rate than the project,
-     * a take's gain ride, drawn in the frames playback reads, is exported at
-     * the beats where it was heard.
+     * 342-R52: a take's gain points name frames of its own buffer, so its
+     * exported ride sits on the same audio whatever rate the engine runs at.
      */
     @Test
-    void anExportedTakeKeepsItsGainRideAtTheBeatsItWasHeardWhileTheEngineRunsAtAnotherRate() throws Exception {
-        int engineRate = 96_000;
-        runOnFx(() -> rig.engine.setFormat(new AudioFormat(engineRate, 2, 16, 256)));
+    void anExportedTakesGainRideSitsOnItsOwnAudioWhateverTheEnginesRate() throws Exception {
+        runOnFx(() -> rig.engine.setFormat(new AudioFormat(96_000, 2, 16, 256)));
         double tempo = onFx(() -> rig.project.getTransport().getTempo());
         int framesPerBeat = (int) Math.round(FORMAT.sampleRate() * 60.0 / tempo);
-        long engineFramesPerBeat = Math.round(engineRate * 60.0 / tempo);
         float[][] take = new float[1][2 * framesPerBeat];
         Arrays.fill(take[0], 0.5f);
         AudioClip ridden = new AudioClip("Take 2", 0.0, 2.0, null);
@@ -396,12 +400,12 @@ class ArrangementEditsAreRefusedWhileProjectActionsAreNotAllowedTest {
         ridden.setSourceRateMetadata(SourceRateMetadata.of((int) FORMAT.sampleRate(), 1));
         ridden.setGainEnvelope(new ClipGainEnvelope(List.of(
                 new ClipGainEnvelope.BreakpointDb(0L, 0.0, CurveShape.LINEAR),
-                new ClipGainEnvelope.BreakpointDb(engineFramesPerBeat, -12.0, CurveShape.LINEAR))));
+                new ClipGainEnvelope.BreakpointDb(framesPerBeat, -12.0, CurveShape.LINEAR))));
         runOnFx(() -> rig.vox.addClip(ridden));
         rig.allowed.set(true);
         File target = workspace.resolve("ride.wav").toFile();
 
-        assertThat(onFx(() -> rig.controller.exportTrackAsWav(rig.vox, target))).as("admitted").isTrue();
+        await(onFx(() -> rig.controller.exportTrackAsWav(rig.vox, target)));
 
         float[][] written = WavFileReader.read(target.toPath()).audioData();
         assertThat(written[0][framesPerBeat]).as("beat 1: the ride's -12 dB")
@@ -410,7 +414,74 @@ class ArrangementEditsAreRefusedWhileProjectActionsAreNotAllowedTest {
                 .isCloseTo((float) (0.5 * Math.pow(10.0, -6.0 / 20.0)), offset(0.001f));
     }
 
+    /** 342-R65: a second export to a file one is still writing is refused, naming the file; the first writes it. */
+    @Test
+    void aSecondExportToTheFileAnExportIsWritingIsRefused() throws Exception {
+        addAudibleClip();
+        rig.allowed.set(true);
+        File target = workspace.resolve("twice.wav").toFile();
+
+        List<Object> started = onFx(() -> {
+            CompletableFuture<Void> first = rig.controller.exportTrackAsWav(rig.vox, target);
+            CompletableFuture<Void> second = rig.controller.exportTrackAsWav(rig.vox, target);
+            return List.of(first, second, rig.status.getText(), first.isDone());
+        });
+
+        assertThat((Boolean) started.get(3)).as("the first was still writing when the second came").isFalse();
+        assertThat((CompletableFuture<?>) started.get(1)).as("the second is refused at once").isDone();
+        assertThat((String) started.get(2)).as("the status bar says why and names the file")
+                .contains("Already exporting").contains("twice.wav");
+        await((CompletableFuture<?>) started.get(0));
+        assertThat(WavFileReader.read(target.toPath()).audioData()[0]).as("the first writes the file").isNotEmpty();
+    }
+
+    /** 342-R66: an export that fails on its worker leaves the file that was there and reports an error. */
+    @Test
+    void aFailedExportLeavesThePreviousFileAndReportsAnError() throws Exception {
+        addAudibleClip();
+        rig.allowed.set(true);
+        Path target = workspace.resolve("kept.wav");
+        byte[] previous = "the previous export".getBytes(StandardCharsets.UTF_8);
+        Files.write(target, previous);
+        int windows = onFx(() -> Window.getWindows().size());
+
+        try {
+            assertThat(target.toFile().setWritable(false)).as("premise: the file is read-only").isTrue();
+            await(onFx(() -> rig.controller.exportTrackAsWav(rig.vox, target.toFile())));
+        } finally {
+            target.toFile().setWritable(true);
+        }
+
+        assertThat(Files.readAllBytes(target)).as("the previous file, byte for byte").isEqualTo(previous);
+        assertThat(onFx(() -> rig.notifications.getEntries()))
+                .anySatisfy(entry -> {
+                    assertThat(entry.level()).isEqualTo(NotificationLevel.ERROR);
+                    assertThat(entry.message()).contains("Vox").contains("kept.wav");
+                });
+        assertThat(onFx(() -> Window.getWindows().size())).as("the progress window closed").isEqualTo(windows);
+
+        await(onFx(() -> rig.controller.exportTrackAsWav(rig.vox, target.toFile())));
+        assertThat(WavFileReader.read(target).audioData()[0]).as("the file was released: a new export writes it")
+                .isNotEmpty();
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
+
+    /** A beat of 0.5 at the project's rate on Vox, so an export has audio to write. */
+    private void addAudibleClip() throws Exception {
+        double tempo = onFx(() -> rig.project.getTransport().getTempo());
+        float[][] audio = new float[1][(int) Math.round(FORMAT.sampleRate() * 60.0 / tempo)];
+        Arrays.fill(audio[0], 0.5f);
+        AudioClip clip = new AudioClip("Take 2", 0.0, 1.0, null);
+        clip.setAudioData(audio);
+        runOnFx(() -> rig.vox.addClip(clip));
+    }
+
+    /** Waits for an export's outcome to be shown, then lets the FX thread run once more. */
+    private static void await(CompletableFuture<?> export) throws Exception {
+        export.get(60, TimeUnit.SECONDS);
+        runOnFx(() -> { });
+    }
 
     /** No status, notification, history entry, dirty mark or publication. */
     private void assertNothingElseHappened() throws Exception {

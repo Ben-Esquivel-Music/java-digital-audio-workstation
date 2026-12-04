@@ -467,8 +467,8 @@ final class AssetRelinkFlow {
     }
 
     /**
-     * Sets what drops a re-pointed clip's cached sample-rate conversions:
-     * the engine's {@code SampleRateConversionCache::invalidateForClip}.
+     * Sets what prepares a re-pointed clip's new audio for playback:
+     * the engine's {@code AudioEngine::clipAudioReplaced}.
      *
      * @param invalidator called with the id of each re-pointed clip
      */

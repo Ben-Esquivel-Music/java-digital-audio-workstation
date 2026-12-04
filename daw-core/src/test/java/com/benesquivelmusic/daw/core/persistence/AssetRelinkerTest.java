@@ -79,7 +79,9 @@ class AssetRelinkerTest {
         assertThat(Arrays.deepEquals(clip.getAudioData(), reopened.importedAudio()))
                 .as("the copy at the project rate, as its import held it")
                 .isTrue();
-        assertThat(clip.getSourceRateMetadata()).isNull();
+        assertThat(clip.getSourceRateMetadata()).as("the project rate its frames are at")
+                .isEqualTo(new SourceRateMetadata((int) reopened.project().getFormat().sampleRate(),
+                        clip.getAudioData().length, clip.getAudioData()[0].length));
         assertThat(reopened.project().isDirty()).as("a relink is an edit").isTrue();
 
         saved(reopened.manager(), reopened.manager().getCurrentDawProject());

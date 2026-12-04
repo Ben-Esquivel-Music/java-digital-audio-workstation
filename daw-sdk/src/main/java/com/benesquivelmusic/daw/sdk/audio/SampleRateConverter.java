@@ -9,8 +9,9 @@ import java.util.Objects;
  *
  * <p>Real sessions routinely mix 44.1&nbsp;kHz stems, 48&nbsp;kHz
  * recordings and 96&nbsp;kHz captures; professional DAWs (Reaper, Pro
- * Tools, Logic, Cubase) resolve these by resampling each source
- * just-in-time with a user-selectable quality. This type exposes the
+ * Tools, Logic, Cubase) resolve these by resampling each source to the
+ * playback rate with a user-selectable quality; this DAW converts each
+ * source ahead of playback, off the audio thread. This type exposes the
  * three bundled quality tiers — {@link Low}, {@link Medium}, and
  * {@link High} — each of which is an algebraic-data-type record so
  * consumers can use exhaustive {@code switch} expressions.</p>

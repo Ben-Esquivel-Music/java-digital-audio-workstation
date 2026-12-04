@@ -239,9 +239,12 @@ public final class ArrangementCanvas extends Pane {
         return tempoBpm.getAsDouble();
     }
 
-    /** The frames per beat the canvas places gain-envelope points at. */
-    double envelopeFramesPerBeat() {
-        return ClipSourceFrames.envelopeFramesPerBeat(playbackRateHz(), tempoBpm());
+    /**
+     * The frames per beat the canvas places the clip's gain-envelope points at: those of its own buffer,
+     * {@code 0} while a file clip's audio is not attached.
+     */
+    double envelopeFramesPerBeat(AudioClip clip) {
+        return ClipSourceFrames.envelopeFramesPerBeat(clip, playbackRateHz(), tempoBpm());
     }
 
     /** Sets the horizontal scroll offset in beats and redraws. */

@@ -1637,11 +1637,13 @@ public final class AudioEngine {
      */
     private volatile long blocksBegun;
 
-    // Process-wide cache of sample-rate-converted clip buffers (story 126).
-    // The render pipeline consults this cache before reading each clip's
-    // audio data so clips imported at a rate different from the session
-    // rate are JIT resampled rather than pitch-shifted.
+    // The conversions of clip audio to the session rate (story 126). The
+    // preparer below fills it ahead of playback; the render pipeline only
+    // looks up, so a clip at another rate plays at its own pitch once its
+    // conversion is stored and is silent until then.
     private volatile SampleRateConversionCache srcCache = new SampleRateConversionCache();
+
+    private final PlaybackConversionPreparer playbackConversions = new PlaybackConversionPreparer(srcCache);
 
     // Optional registry of input-level monitors (story 137). When set, the
     // engine taps the raw input signal per armed track ahead of any
@@ -2143,6 +2145,7 @@ public final class AudioEngine {
     public void setFormat(AudioFormat format) {
         long blockNanos = format == null ? 0L
                 : TrackCpuBudgetEnforcer.blockBudgetNanos(format.sampleRate(), format.bufferSize());
+        boolean rateChanged = false;
         lifecycleLock.lock();
         try {
             if (running.get()) {
@@ -2154,16 +2157,21 @@ public final class AudioEngine {
                 throw new IllegalStateException("Cannot change format: a render pump whose exit the last stop"
                         + " could not confirm may still be inside processBlock; retry once it exits");
             }
-            // Drop every cached SRC entry when the session sample rate
-            // changes — otherwise stale conversions targeting the old rate
-            // would be replayed at the new rate (story 126).
-            if (this.format == null || this.format.sampleRate() != format.sampleRate()) {
-                srcCache.invalidateAll();
-            }
+            rateChanged = this.format == null || this.format.sampleRate() != format.sampleRate();
             this.format = format;
             this.formatBlockNanos = blockNanos;
+            // Drop every cached SRC entry when the session sample rate
+            // changes — otherwise stale conversions targeting the old rate
+            // would be replayed at the new rate (story 126). After the write:
+            // a sweep that reads the new generation must read the new rate.
+            if (rateChanged) {
+                srcCache.invalidateAll();
+            }
         } finally {
             lifecycleLock.unlock();
+        }
+        if (rateChanged) {
+            preparePlaybackConversions();
         }
     }
 
@@ -3030,6 +3038,8 @@ public final class AudioEngine {
     private void startAudioOutputLocked(PendingAnnouncements announcements,
                                         CaptureRequirement capture) {
         ensureNotShutdown();
+        // Every Play and Record start passes here, a running stream included.
+        announcements.playbackConversionsOwed();
         StreamState state = this.streamState;
         if (state == StreamState.RUNNING) {
             if (isRenderDriveAlive()) {
@@ -3258,13 +3268,15 @@ public final class AudioEngine {
      * is held and delivered after it is released (story 316 re-review).
      *
      * <p>Used by BOTH of the engine's locks. The lifecycle transitions under
-     * {@link #lifecycleLock} record all three of the seams that leave the
+     * {@link #lifecycleLock} record all four of the seams that leave the
      * engine's own code — the failed hops' {@link BackendFallbackEvent}s go
      * to the {@code EventBus}; the {@link StreamOpenListener} goes straight
-     * into the application layer; and the transport's RT-clock release drains
+     * into the application layer; the transport's RT-clock release drains
      * a queued seek inline, firing {@link Transport.ChangeKind#POSITION} on
-     * observers the application registered. {@link #setGraph(Transport,
-     * Mixer, List)}, under {@link #graphLock}, records the third one twice
+     * observers the application registered; and a Play or Record start's
+     * sweep of the conversions playback needs calls the preparation's
+     * listener, which the application installed. {@link #setGraph(Transport,
+     * Mixer, List)}, under {@link #graphLock}, records the clock release twice
      * (the outgoing transport's release and, when nothing is driving, the
      * incoming one's). The application's audio controller binds device events
      * from a {@code synchronized} method and drives this engine from that
@@ -3301,6 +3313,7 @@ public final class AudioEngine {
         private String activeDeviceName = "none";
         private AudioBackend openedBackend;
         private DeviceId openedDevice;
+        private boolean playbackConversionsOwed;
 
         /**
          * The transports whose RT-clock release this transition owes, in the
@@ -3356,11 +3369,17 @@ public final class AudioEngine {
             this.openedDevice = null;
         }
 
+        /** Records that a Play or Record start owes a sweep of the conversions playback needs. */
+        void playbackConversionsOwed() {
+            this.playbackConversionsOwed = true;
+        }
+
         /**
          * Delivers everything recorded, in the order the pre-lock code used:
          * the RT-clock release first (it happened at the transition point,
          * ahead of any event the transition went on to publish), then the
-         * fallback events, then the stream-open listener. Never throws — it
+         * fallback events, then the stream-open listener, and last the sweep
+         * of the conversions playback needs. Never throws — it
          * runs in a {@code finally}, where an escaping exception would
          * REPLACE the lifecycle failure that is already unwinding, hiding the
          * actionable one.
@@ -3414,6 +3433,15 @@ public final class AudioEngine {
             }
             if (openedBackend != null && openedDevice != null) {
                 notifyStreamOpened(openedBackend, openedDevice);
+            }
+            if (playbackConversionsOwed) {
+                playbackConversionsOwed = false;
+                try {
+                    preparePlaybackConversions();
+                } catch (RuntimeException sweepFailure) {
+                    LOG.log(Level.WARNING, "The conversions playback needs could not be queued; the stream"
+                            + " lifecycle transition itself already completed", sweepFailure);
+                }
             }
         }
     }
@@ -6457,9 +6485,9 @@ public final class AudioEngine {
     }
 
     /**
-     * Returns the process-wide {@link SampleRateConversionCache} used
-     * by the render pipeline to memoize JIT sample-rate conversions of
-     * clips whose native rate differs from the session rate. Story 126.
+     * Returns the {@link SampleRateConversionCache} that holds the
+     * conversions, made ahead of playback, of clips whose native rate
+     * differs from the session rate. Story 126.
      *
      * @return the cache, never {@code null}
      */
@@ -6468,18 +6496,82 @@ public final class AudioEngine {
     }
 
     /**
+     * Sets the one listener told of the conversions playback needs, or
+     * removes it with {@code null}. It is called on the thread that sweeps
+     * and on conversion threads.
+     *
+     * @param listener the listener, or {@code null}
+     */
+    public void setPlaybackPreparationListener(PlaybackConversionPreparer.Listener listener) {
+        playbackConversions.setListener(listener);
+    }
+
+    /**
+     * Returns the preparer of the conversions playback needs, whose counts a
+     * {@linkplain #setPlaybackPreparationListener listener} reads.
+     *
+     * @return the preparer, never {@code null}
+     */
+    public PlaybackConversionPreparer getPlaybackConversionPreparer() {
+        return playbackConversions;
+    }
+
+    /**
+     * Queues, in the background, the conversion to the session rate of every
+     * buffer the tracks' clips play that needs one and has none stored. Any
+     * thread; returns at once. A no-op while the format is unset.
+     *
+     * <p>The cache's generation is read before the tracks, the rate and the
+     * tier, and every changer of those writes them before it moves the
+     * generation: a sweep that read the new generation read the new values,
+     * and one planned under an older generation is dropped.</p>
+     */
+    public void preparePlaybackConversions() {
+        long plannedGeneration = srcCache.generation();
+        List<Track> tracks = getTracks();
+        AudioFormat current = this.format;
+        if (current == null) {
+            return;
+        }
+        playbackConversions.prepare(tracks, (int) Math.round(current.sampleRate()), srcQualityTier,
+                plannedGeneration);
+    }
+
+    /**
+     * Prepares the new audio a clip was given for playback at the session
+     * rate. The conversion of the clip's old audio, if any, is released with
+     * the project.
+     *
+     * @param clipId the id of the clip whose audio was replaced
+     */
+    public void clipAudioReplaced(String clipId) {
+        preparePlaybackConversions();
+    }
+
+    /** Drops every conversion and every pending or failed mark; called when a project is released. */
+    public void releasePlaybackConversions() {
+        srcCache.invalidateAll();
+    }
+
+    /**
      * Sets the SRC quality tier ({@code LOW} / {@code MEDIUM} /
-     * {@code HIGH}) used by the cache when materializing a new
-     * conversion. Story 126.
+     * {@code HIGH}) playback converts at. Story 126. A change drops every
+     * conversion and prepares them again at the new tier.
      *
      * @param tier quality tier (must not be {@code null})
      */
     public void setSrcQualityTier(
             com.benesquivelmusic.daw.sdk.audio.SampleRateConverter.QualityTier tier) {
+        Objects.requireNonNull(tier, "tier must not be null");
+        com.benesquivelmusic.daw.sdk.audio.SampleRateConverter.QualityTier previous = this.srcQualityTier;
         if (renderPipeline != null) {
             renderPipeline.setSrcQualityTier(tier);
         }
-        this.srcQualityTier = Objects.requireNonNull(tier, "tier must not be null");
+        this.srcQualityTier = tier;
+        if (previous != tier) {
+            srcCache.invalidateAll();
+            preparePlaybackConversions();
+        }
     }
 
     /** Returns the SRC quality tier currently in effect. */

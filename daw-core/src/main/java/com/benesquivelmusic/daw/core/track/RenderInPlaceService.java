@@ -4,6 +4,7 @@ import com.benesquivelmusic.daw.core.audio.AudioClip;
 import com.benesquivelmusic.daw.core.audio.EffectsChain;
 import com.benesquivelmusic.daw.core.export.TrackBouncer;
 import com.benesquivelmusic.daw.core.mixer.MixerChannel;
+import com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata;
 
 import java.util.List;
 import java.util.Objects;
@@ -161,6 +162,7 @@ public final class RenderInPlaceService {
                 startBeat,
                 Math.max(totalBeats, 1e-6),
                 null);
+        rendered.setSourceRateMetadata(new SourceRateMetadata(sampleRate, processed.length, numFrames));
         rendered.setAudioData(processed);
 
         // 6. Capture the original clip list for undo, then perform placement.

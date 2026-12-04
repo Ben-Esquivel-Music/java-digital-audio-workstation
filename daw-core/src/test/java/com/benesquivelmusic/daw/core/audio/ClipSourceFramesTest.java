@@ -15,7 +15,6 @@ class ClipSourceFramesTest {
         clip.setAudioData(new float[][] {new float[48_000], new float[36_000]});
 
         assertThat(ClipSourceFrames.rawFramesPerBeat(clip, 48_000.0, 120.0)).isEqualTo(24_000.0);
-        assertThat(ClipSourceFrames.envelopeFramesPerBeat(48_000.0, 120.0)).isEqualTo(24_000.0);
         assertThat(ClipSourceFrames.sourceLengthBeats(clip, 48_000.0, 120.0))
                 .as("the shortest channel: 36000 frames = 0.75 s = 1.5 beats").isEqualTo(1.5);
         assertThat(ClipSourceFrames.rawFrameRange(clip, 48_000.0, 120.0))
@@ -23,13 +22,19 @@ class ClipSourceFramesTest {
     }
 
     @Test
-    void aTakeWithMetadataIsReadAtItsNativeRateWhileItsEnvelopeIsInPlaybackFrames() {
+    void gainPointFramesAreNativeForATakeUnknownForAnUnloadedFileAndAtPlaybackRateWithoutAFile() {
         AudioClip take = new AudioClip("Take", 0.0, 2.0, "/takes/t1.wav");
         take.setSourceOffsetBeats(1.5);
         take.setSourceRateMetadata(new SourceRateMetadata(44_100, 2, 88_200));
+        AudioClip loading = new AudioClip("Loading", 0.0, 2.0, "/audio/vocal.wav");
+        AudioClip pencil = new AudioClip("New Clip", 0.0, 2.0, null);
 
-        assertThat(ClipSourceFrames.rawFramesPerBeat(take, 96_000.0, 120.0)).isEqualTo(22_050.0);
-        assertThat(ClipSourceFrames.envelopeFramesPerBeat(96_000.0, 120.0)).isEqualTo(48_000.0);
+        assertThat(ClipSourceFrames.envelopeFramesPerBeat(take, 96_000.0, 120.0))
+                .as("its own buffer's frames per beat, at its native 44.1 kHz").isEqualTo(22_050.0);
+        assertThat(ClipSourceFrames.envelopeFramesPerBeat(loading, 96_000.0, 120.0))
+                .as("a file clip with no audio attached: the frames' rate is unknown").isZero();
+        assertThat(ClipSourceFrames.envelopeFramesPerBeat(pencil, 96_000.0, 120.0))
+                .as("a clip with no file plays at the playback rate").isEqualTo(48_000.0);
         assertThat(ClipSourceFrames.sourceLengthBeats(take, 96_000.0, 120.0))
                 .as("88200 frames at 44.1 kHz = 2 s = 4 beats").isEqualTo(4.0);
         assertThat(ClipSourceFrames.rawFrameRange(take, 96_000.0, 120.0))
@@ -42,6 +47,6 @@ class ClipSourceFramesTest {
 
         assertThat(ClipSourceFrames.sourceLengthBeats(pencil, 48_000.0, 120.0)).isZero();
         assertThat(ClipSourceFrames.rawFramesPerBeat(pencil, 48_000.0, 0.0)).isZero();
-        assertThat(ClipSourceFrames.envelopeFramesPerBeat(0.0, 120.0)).isZero();
+        assertThat(ClipSourceFrames.rawFramesPerBeat(pencil, 0.0, 120.0)).isZero();
     }
 }

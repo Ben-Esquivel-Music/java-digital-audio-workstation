@@ -44,6 +44,8 @@ final class ClipInteractionController {
     static final String GLUE_NEEDS_SAME_AUDIO = "Glue needs two clips that continue the same audio.";
     static final String GLUE_SECOND_DOES_NOT_CONTINUE_FIRST =
             "The second clip does not start where the first clip's audio ends.";
+    static final String GLUE_NEEDS_LOADED_AUDIO =
+            "Glue needs these clips' audio: they play different gains and their audio is not loaded.";
     static final String PENCIL_AUDIO_TRACKS_ONLY = "Pencil adds clips to audio tracks only.";
     static final String PENCIL_MIDI_NOTES_FROM_RECORDING = "Notes on a MIDI track come from MIDI recording.";
 
@@ -1261,8 +1263,14 @@ final class ClipInteractionController {
                     deps.updateStatusBar().accept(GLUE_NEEDS_SAME_AUDIO + " " + GLUE_SECOND_DOES_NOT_CONTINUE_FIRST);
                     return;
                 }
+                double playbackRateHz = deps.playbackRateHz().getAsDouble();
+                double tempoBpm = deps.projectTempoBpm().getAsDouble();
+                if (!GlueClipsAction.gainJunctionIsKnown(left, right, playbackRateHz, tempoBpm)) {
+                    deps.updateStatusBar().accept(GLUE_NEEDS_LOADED_AUDIO);
+                    return;
+                }
                 deps.undoManager().get().execute(new GlueClipsAction(track, left, right,
-                        deps.playbackRateHz().getAsDouble(), deps.projectTempoBpm().getAsDouble()));
+                        playbackRateHz, tempoBpm));
                 deps.refreshCanvas().run();
                 LOG.fine(() -> "Glue: merged clips '" + left.getName()
                         + "' and '" + right.getName() + "'");

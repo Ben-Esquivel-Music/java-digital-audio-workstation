@@ -4,6 +4,7 @@ import com.benesquivelmusic.daw.core.audio.AudioClip;
 import com.benesquivelmusic.daw.core.persistence.AssetReference;
 import com.benesquivelmusic.daw.core.persistence.MissingAssetReason;
 import com.benesquivelmusic.daw.core.track.Track;
+import com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -80,7 +81,8 @@ class ProjectOpenRehydratesAudioTest {
 
         assertThat(Arrays.deepEquals(clip.getAudioData(), beforeSave))
                 .as("the reopened clip holds exactly the samples the import held before the save").isTrue();
-        assertThat(clip.getSourceRateMetadata()).as("converted at load, as at import").isNull();
+        assertThat(clip.getSourceRateMetadata()).as("converted at load to the project rate, as at import")
+                .isEqualTo(new SourceRateMetadata(48_000, beforeSave.length, beforeSave[0].length));
         assertThat(onFx(() -> fixture.audio().stateOf(clip))).isEqualTo(ClipAudioState.LOADED);
         assertThat(onFx(() -> ClipOverlayRenderer.bodyFor(clip, fixture.audio().stateOf(clip))))
                 .as("the renderer takes the waveform branch, not a placeholder")

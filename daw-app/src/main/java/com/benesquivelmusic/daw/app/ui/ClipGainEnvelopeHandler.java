@@ -19,6 +19,7 @@ import java.util.function.DoubleSupplier;
 import java.util.function.DoubleToIntFunction;
 import java.util.function.IntToDoubleFunction;
 import java.util.function.Supplier;
+import java.util.function.ToDoubleFunction;
 
 /**
  * Edits a clip's gain envelope with pointer gestures on the clip's main-lane
@@ -49,8 +50,9 @@ final class ClipGainEnvelopeHandler {
      *
      * @param pixelsPerBeat         horizontal zoom in pixels per beat
      * @param scrollXBeats          horizontal scroll offset in beats
-     * @param envelopeFramesPerBeat the frames per beat the canvas draws envelopes at;
-     *                              {@code 0} when the rate or tempo is unknown
+     * @param envelopeFramesPerBeat the frames per beat the canvas draws a clip's envelope at,
+     *                              those of the clip's own buffer; {@code 0} when the rate or
+     *                              tempo is unknown
      * @param tracks                the live track list
      * @param activeTool            the active edit tool
      * @param undoManager           the live undo manager
@@ -61,7 +63,7 @@ final class ClipGainEnvelopeHandler {
      */
     record Deps(DoubleSupplier pixelsPerBeat,
                 DoubleSupplier scrollXBeats,
-                DoubleSupplier envelopeFramesPerBeat,
+                ToDoubleFunction<AudioClip> envelopeFramesPerBeat,
                 Supplier<List<Track>> tracks,
                 Supplier<EditTool> activeTool,
                 Supplier<UndoManager> undoManager,
@@ -230,7 +232,7 @@ final class ClipGainEnvelopeHandler {
      */
     private boolean dragStillApplies() {
         return deps.activeTool().get() == EditTool.PENCIL
-                && deps.envelopeFramesPerBeat().getAsDouble() > 0.0
+                && deps.envelopeFramesPerBeat().applyAsDouble(dragClip) > 0.0
                 && indexOfTrack(dragTrack) >= 0
                 && containsClip(dragTrack, dragClip)
                 && dragClip.gainEnvelope().orElse(null) == dragOriginal;
@@ -239,7 +241,7 @@ final class ClipGainEnvelopeHandler {
     private ClipGainEnvelope movedEnvelope(double x, double y) {
         List<BreakpointDb> points = new ArrayList<>(dragOriginal.breakpoints());
         BreakpointDb grabbed = points.get(dragIndex);
-        double framesPerBeat = deps.envelopeFramesPerBeat().getAsDouble();
+        double framesPerBeat = deps.envelopeFramesPerBeat().applyAsDouble(dragClip);
 
         FrameWindow window = windowOf(dragClip, framesPerBeat);
         long lowest = window.first();
@@ -271,8 +273,7 @@ final class ClipGainEnvelopeHandler {
 
     private boolean addPoint(double x, double y) {
         int trackIndex = deps.trackIndexAtY().applyAsInt(y);
-        double framesPerBeat = deps.envelopeFramesPerBeat().getAsDouble();
-        if (trackIndex < 0 || framesPerBeat <= 0.0) {
+        if (trackIndex < 0) {
             return false;
         }
         ClipBody body = bodyOf(trackIndex);
@@ -282,6 +283,10 @@ final class ClipGainEnvelopeHandler {
         double beat = x / deps.pixelsPerBeat().getAsDouble() + deps.scrollXBeats().getAsDouble();
         AudioClip clip = clipAt(deps.tracks().get().get(trackIndex), beat);
         if (clip == null) {
+            return false;
+        }
+        double framesPerBeat = deps.envelopeFramesPerBeat().applyAsDouble(clip);
+        if (framesPerBeat <= 0.0) {
             return false;
         }
         FrameWindow window = windowOf(clip, framesPerBeat);
@@ -322,8 +327,7 @@ final class ClipGainEnvelopeHandler {
 
     private PointHit hitTestPoint(double x, double y) {
         int trackIndex = deps.trackIndexAtY().applyAsInt(y);
-        double framesPerBeat = deps.envelopeFramesPerBeat().getAsDouble();
-        if (trackIndex < 0 || framesPerBeat <= 0.0) {
+        if (trackIndex < 0) {
             return null;
         }
         double laneY = deps.laneYForTrack().applyAsDouble(trackIndex);
@@ -338,7 +342,8 @@ final class ClipGainEnvelopeHandler {
         double closestDistanceSq = ClipGainEnvelopeRenderer.HIT_TOLERANCE * ClipGainEnvelopeRenderer.HIT_TOLERANCE;
         for (AudioClip clip : track.getClips()) {
             ClipGainEnvelope envelope = clip.gainEnvelope().orElse(null);
-            if (envelope == null) {
+            double framesPerBeat = deps.envelopeFramesPerBeat().applyAsDouble(clip);
+            if (envelope == null || framesPerBeat <= 0.0) {
                 continue;
             }
             FrameWindow window = windowOf(clip, framesPerBeat);

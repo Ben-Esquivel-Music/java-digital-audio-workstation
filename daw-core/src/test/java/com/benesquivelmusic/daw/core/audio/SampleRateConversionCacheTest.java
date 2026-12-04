@@ -4,185 +4,71 @@ import com.benesquivelmusic.daw.sdk.audio.SampleRateConverter.QualityTier;
 import com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata;
 import org.junit.jupiter.api.Test;
 
-import java.util.Arrays;
-import java.util.concurrent.atomic.AtomicInteger;
-
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class SampleRateConversionCacheTest {
 
-    private static float[][] makeBuffer(int frames) {
-        float[][] buf = new float[1][frames];
-        for (int i = 0; i < frames; i++) {
-            buf[0][i] = (float) Math.sin(2.0 * Math.PI * 440.0 * i / 44_100.0);
-        }
-        return buf;
+    private static final SourceRateMetadata AT_44K = SourceRateMetadata.of(44_100, 1);
+
+    @Test
+    void aStoredConversionIsFoundForItsBufferRateAndTier() {
+        SampleRateConversionCache cache = new SampleRateConversionCache();
+        float[][] raw = new float[1][441];
+        float[][] converted = new float[1][480];
+
+        assertThat(cache.store(raw, 44_100, 48_000, QualityTier.MEDIUM, converted, cache.generation())).isTrue();
+
+        assertThat(cache.find(raw, AT_44K, 48_000, QualityTier.MEDIUM)).as("a hit").isSameAs(converted);
+        assertThat(cache.find(raw, AT_44K, 48_000, QualityTier.HIGH)).as("another tier misses").isNull();
+        assertThat(cache.find(raw, AT_44K, 96_000, QualityTier.MEDIUM)).as("another rate misses").isNull();
+        assertThat(cache.find(new float[1][441], AT_44K, 48_000, QualityTier.MEDIUM))
+                .as("another array misses").isNull();
     }
 
     @Test
-    void bypassesConversionWhenMetadataNull() {
+    void aBufferThatNeedsNoConversionIsItsOwnResult() {
         SampleRateConversionCache cache = new SampleRateConversionCache();
-        float[][] raw = makeBuffer(100);
-        AtomicInteger calls = new AtomicInteger();
+        float[][] raw = new float[1][100];
 
-        float[][] out = cache.get("clip-1", null, 48_000, QualityTier.HIGH, () -> {
-            calls.incrementAndGet();
-            return raw;
-        });
-
-        assertThat(out).isSameAs(raw);
-        assertThat(calls.get()).isEqualTo(1);
+        assertThat(cache.find(raw, null, 48_000, QualityTier.MEDIUM)).isSameAs(raw);
+        assertThat(cache.find(raw, SourceRateMetadata.of(48_000, 1), 48_000, QualityTier.MEDIUM)).isSameAs(raw);
         assertThat(cache.size()).isZero();
     }
 
     @Test
-    void bypassesConversionWhenRatesMatch() {
+    void twoClipsSharingOneBufferAreServedByOneEntry() {
         SampleRateConversionCache cache = new SampleRateConversionCache();
-        float[][] raw = makeBuffer(100);
-        SourceRateMetadata meta = SourceRateMetadata.of(48_000, 1);
+        float[][] shared = new float[1][441];
+        AudioClip left = new AudioClip("left", 0.0, 1.0, null);
+        AudioClip right = new AudioClip("right", 1.0, 1.0, null);
+        left.setSourceRateMetadata(AT_44K);
+        left.setAudioData(shared);
+        right.setSourceRateMetadata(AT_44K);
+        right.setAudioData(shared);
+        float[][] converted = new float[1][480];
 
-        float[][] out = cache.get("clip-1", meta, 48_000, QualityTier.HIGH, () -> raw);
-        assertThat(out).isSameAs(raw);
-        assertThat(cache.size()).isZero();
-    }
+        cache.store(shared, 44_100, 48_000, QualityTier.MEDIUM, converted, cache.generation());
 
-    @Test
-    void convertsWhenRatesDifferAndMemoizes() {
-        SampleRateConversionCache cache = new SampleRateConversionCache();
-        float[][] raw = makeBuffer(4_410);  // 100 ms @ 44.1kHz
-        SourceRateMetadata meta = SourceRateMetadata.of(44_100, 1);
-        AtomicInteger calls = new AtomicInteger();
-
-        float[][] first  = cache.get("clip-1", meta, 48_000, QualityTier.MEDIUM,
-                () -> { calls.incrementAndGet(); return raw; });
-        float[][] second = cache.get("clip-1", meta, 48_000, QualityTier.MEDIUM,
-                () -> { calls.incrementAndGet(); return raw; });
-
-        // The supplier is consulted on every lookup — the entry is served only
-        // while the clip still holds the array it converted — but converts once.
-        assertThat(calls.get()).isEqualTo(2);
-        assertThat(first).isSameAs(second);            // cached buffer returned
-        assertThat(first[0].length).isEqualTo(4_800);  // 100 ms @ 48 kHz
-        assertThat(first).isNotSameAs(raw);
+        assertThat(cache.find(left.getAudioData(), left.getSourceRateMetadata(), 48_000, QualityTier.MEDIUM))
+                .isSameAs(converted);
+        assertThat(cache.find(right.getAudioData(), right.getSourceRateMetadata(), 48_000, QualityTier.MEDIUM))
+                .isSameAs(converted);
         assertThat(cache.size()).isEqualTo(1);
     }
 
     @Test
-    void differentTiersProduceDifferentEntries() {
+    void aStoreWhoseGenerationHasMovedIsNotServed() {
         SampleRateConversionCache cache = new SampleRateConversionCache();
-        float[][] raw = makeBuffer(200);
-        SourceRateMetadata meta = SourceRateMetadata.of(44_100, 1);
-
-        cache.get("clip-1", meta, 48_000, QualityTier.LOW,    () -> raw);
-        cache.get("clip-1", meta, 48_000, QualityTier.MEDIUM, () -> raw);
-        cache.get("clip-1", meta, 48_000, QualityTier.HIGH,   () -> raw);
-
-        assertThat(cache.size()).isEqualTo(3);
-    }
-
-    @Test
-    void differentTargetRatesProduceDifferentEntries() {
-        SampleRateConversionCache cache = new SampleRateConversionCache();
-        float[][] raw = makeBuffer(200);
-        SourceRateMetadata meta = SourceRateMetadata.of(44_100, 1);
-
-        cache.get("clip-1", meta, 48_000, QualityTier.MEDIUM, () -> raw);
-        cache.get("clip-1", meta, 96_000, QualityTier.MEDIUM, () -> raw);
-
-        assertThat(cache.size()).isEqualTo(2);
-    }
-
-    @Test
-    void invalidateForClipDropsOnlyThatClip() {
-        SampleRateConversionCache cache = new SampleRateConversionCache();
-        float[][] raw = makeBuffer(200);
-        SourceRateMetadata meta = SourceRateMetadata.of(44_100, 1);
-
-        cache.get("clip-A", meta, 48_000, QualityTier.MEDIUM, () -> raw);
-        cache.get("clip-B", meta, 48_000, QualityTier.MEDIUM, () -> raw);
-        assertThat(cache.size()).isEqualTo(2);
-
-        cache.invalidateForClip("clip-A");
-        assertThat(cache.size()).isEqualTo(1);
-    }
-
-    @Test
-    void invalidateAllClearsEverything() {
-        SampleRateConversionCache cache = new SampleRateConversionCache();
-        float[][] raw = makeBuffer(200);
-        SourceRateMetadata meta = SourceRateMetadata.of(44_100, 1);
-
-        cache.get("clip-A", meta, 48_000, QualityTier.MEDIUM, () -> raw);
-        cache.get("clip-B", meta, 96_000, QualityTier.HIGH,   () -> raw);
-        assertThat(cache.size()).isEqualTo(2);
+        float[][] raw = new float[1][441];
+        long before = cache.generation();
+        cache.store(raw, 44_100, 48_000, QualityTier.MEDIUM, new float[1][480], before);
 
         cache.invalidateAll();
+
+        assertThat(cache.find(raw, AT_44K, 48_000, QualityTier.MEDIUM)).as("invalidated").isNull();
+        assertThat(cache.store(raw, 44_100, 48_000, QualityTier.MEDIUM, new float[1][480], before))
+                .as("a conversion begun before the invalidation").isFalse();
+        assertThat(cache.find(raw, AT_44K, 48_000, QualityTier.MEDIUM)).isNull();
         assertThat(cache.size()).isZero();
-    }
-
-    @Test
-    void sessionRateChangeInvalidatesAndCausesReConversion() {
-        // Models the "cache invalidation when session rate changes"
-        // acceptance criterion from the issue.
-        SampleRateConversionCache cache = new SampleRateConversionCache();
-        float[][] raw = makeBuffer(200);
-        SourceRateMetadata meta = SourceRateMetadata.of(44_100, 1);
-        AtomicInteger calls = new AtomicInteger();
-
-        cache.get("clip-1", meta, 48_000, QualityTier.MEDIUM,
-                () -> { calls.incrementAndGet(); return raw; });
-        cache.invalidateAll();  // session rate changed
-        cache.get("clip-1", meta, 48_000, QualityTier.MEDIUM,
-                () -> { calls.incrementAndGet(); return raw; });
-
-        assertThat(calls.get()).isEqualTo(2);
-    }
-
-    @Test
-    void aConversionOfTheOldArrayStoredAfterTheInvalidationIsNeverServedForTheNewArray() {
-        SampleRateConversionCache cache = new SampleRateConversionCache();
-        SourceRateMetadata meta = SourceRateMetadata.of(44_100, 1);
-        float[][] oldAudio = makeBuffer(4_410);
-        float[][] newAudio = new float[1][4_410];
-        Arrays.fill(newAudio[0], 0.5f);
-        float[][] newConverted = new SampleRateConversionCache()
-                .get("elsewhere", meta, 48_000, QualityTier.MEDIUM, () -> newAudio);
-        float[][] oldConverted = cache.get("clip-1", meta, 48_000, QualityTier.MEDIUM, () -> oldAudio);
-
-        // A relink publishes the new array and invalidates the clip, but a
-        // render block that had read the old array before the publish misses
-        // the cache afterwards and stores a conversion of the OLD array.
-        cache.invalidateForClip("clip-1");
-        float[][] lateOldConversion = cache.get("clip-1", meta, 48_000, QualityTier.MEDIUM, () -> oldAudio);
-        // Every later block reads the new array.
-        float[][] served = cache.get("clip-1", meta, 48_000, QualityTier.MEDIUM, () -> newAudio);
-
-        assertThat(lateOldConversion).as("fixture: the late block converted the old audio")
-                .isNotSameAs(oldConverted);
-        assertThat(served).as("never the old audio's conversion").isNotSameAs(lateOldConversion);
-        assertThat(Arrays.deepEquals(served, newConverted)).as("a conversion of the new array").isTrue();
-        assertThat(Arrays.deepEquals(served, oldConverted)).isFalse();
-        assertThat(cache.get("clip-1", meta, 48_000, QualityTier.MEDIUM, () -> newAudio))
-                .as("and from then on the cached conversion of the new array").isSameAs(served);
-        assertThat(cache.size()).as("the entry was replaced, not added").isEqualTo(1);
-    }
-
-    @Test
-    void rejectsNullArguments() {
-        SampleRateConversionCache cache = new SampleRateConversionCache();
-        assertThatThrownBy(() -> cache.get(null, null, 48_000, QualityTier.LOW, () -> new float[1][1]))
-                .isInstanceOf(NullPointerException.class);
-        assertThatThrownBy(() -> cache.get("c", null, 48_000, null, () -> new float[1][1]))
-                .isInstanceOf(NullPointerException.class);
-        assertThatThrownBy(() -> cache.get("c", null, 48_000, QualityTier.LOW, null))
-                .isInstanceOf(NullPointerException.class);
-    }
-
-    @Test
-    void rejectsNonPositiveSessionRate() {
-        SampleRateConversionCache cache = new SampleRateConversionCache();
-        assertThatThrownBy(() -> cache.get("c", null, 0, QualityTier.LOW, () -> new float[1][1]))
-                .isInstanceOf(IllegalArgumentException.class);
     }
 }

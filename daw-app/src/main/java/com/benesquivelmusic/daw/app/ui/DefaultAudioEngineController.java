@@ -1456,14 +1456,8 @@ final class DefaultAudioEngineController implements AudioEngineController {
     public synchronized void applySrcQuality(
             com.benesquivelmusic.daw.sdk.audio.SampleRateConverter.QualityTier tier) {
         Objects.requireNonNull(tier, "tier must not be null");
-        var previous = audioEngine.getSrcQualityTier();
+        // A changed tier drops the conversions and prepares them again (the engine owns that).
         audioEngine.setSrcQualityTier(tier);
-        // Invalidate cached conversions when the tier changes — they
-        // were rendered with the previous filter kernel and would
-        // otherwise leak across a quality change.
-        if (previous != tier) {
-            audioEngine.getSampleRateConversionCache().invalidateAll();
-        }
         LOG.info("SRC quality set to " + tier);
     }
 
@@ -2860,20 +2854,17 @@ final class DefaultAudioEngineController implements AudioEngineController {
 
         // 7. Surface the SRC fallback notification when the driver moved
         //    to a rate that differs from the project's session rate.
-        //    Story 126 — the engine-owned RenderPipeline consults the
-        //    SampleRateConversionCache at each clip read AND at the
-        //    device boundary so the project keeps its authored rate even
-        //    when the driver moves to a different rate. Invalidate the
-        //    cache here because a session-rate change makes every cached
-        //    conversion stale (they all targeted the previous rate).
+        //    Story 126 — the reopen above kept the engine's rate, which is
+        //    the rate playback's conversions target, so every prepared
+        //    conversion still plays; a reopen that changes the engine's
+        //    rate goes through setFormat, which releases and prepares them.
         //
         //    This must happen BEFORE the STOPPED transition (step 8):
         //    observers waiting on STOPPED rely on a happens-before
-        //    guarantee that the user-facing notification AND the cache
-        //    invalidation are already in effect once STOPPED is seen.
+        //    guarantee that the user-facing notification is already in
+        //    effect once STOPPED is seen.
         if (isSampleRateChange && rateActuallyDiffers) {
             int newRateKhz = (int) Math.round(proposed.get().sampleRate() / 1000.0);
-            audioEngine.getSampleRateConversionCache().invalidateAll();
             notifyWithAudioSettingsQuietly(NotificationLevel.WARNING, "Driver moved to " + newRateKhz
                     + "kHz — SRC inserted at device boundary. "
                     + "Pick the matching project rate from the driver "

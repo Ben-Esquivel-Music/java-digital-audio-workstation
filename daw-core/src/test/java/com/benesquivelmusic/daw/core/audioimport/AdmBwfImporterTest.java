@@ -176,6 +176,9 @@ class AdmBwfImporterTest {
         assertThat(project.getTracks()).hasSize(2);
         assertThat(result.track().getName()).startsWith("Bed (");
         assertThat(result.clip().getAudioData().length).isGreaterThanOrEqualTo(2);
+        assertThat(result.clip().getSourceRateMetadata().nativeRateHz())
+                .as("the imported audio is recorded at the project's rate it was converted to")
+                .isEqualTo((int) Math.round(project.getFormat().sampleRate()));
     }
 
     @Test

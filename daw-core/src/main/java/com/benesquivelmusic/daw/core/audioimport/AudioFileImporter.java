@@ -4,6 +4,7 @@ import com.benesquivelmusic.daw.core.audio.AudioClip;
 import com.benesquivelmusic.daw.core.export.SampleRateConverter;
 import com.benesquivelmusic.daw.core.project.DawProject;
 import com.benesquivelmusic.daw.core.track.Track;
+import com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -140,6 +141,7 @@ public final class AudioFileImporter {
         // Create the audio clip
         String clipName = deriveClipName(file);
         AudioClip clip = new AudioClip(clipName, startBeat, durationBeats, file.toString());
+        clip.setSourceRateMetadata(new SourceRateMetadata(projectSampleRate, audioData.length, audioData[0].length));
         clip.setAudioData(audioData);
         track.addClip(clip);
 
@@ -291,6 +293,7 @@ public final class AudioFileImporter {
                     ? targetTrack
                     : project.createAudioTrack(clipName);
             AudioClip clip = new AudioClip(clipName, startBeat, clipBeats, file.toString());
+            clip.setSourceRateMetadata(new SourceRateMetadata(projectSampleRate, clipData.length, clipData[0].length));
             clip.setAudioData(clipData);
             clipTrack.addClip(clip);
             if (firstTrack == null) {
