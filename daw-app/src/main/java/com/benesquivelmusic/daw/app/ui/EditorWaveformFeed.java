@@ -6,6 +6,7 @@ import com.benesquivelmusic.daw.app.ui.peaks.PeakWindow;
 import com.benesquivelmusic.daw.core.audio.AudioClip;
 import com.benesquivelmusic.daw.core.audio.ClipSourceFrames;
 import com.benesquivelmusic.daw.core.track.Track;
+import com.benesquivelmusic.daw.sdk.visualization.WaveformData;
 import javafx.beans.value.ChangeListener;
 
 import java.util.List;
@@ -62,9 +63,11 @@ final class EditorWaveformFeed {
     }
 
     /**
-     * What the panel holds; arrays compare by identity, and the window by
-     * its pyramid, bounds and edge details, so an edge detail that lands
-     * redraws the panel.
+     * What the feed last installed; it counts as shown only while the
+     * display still holds {@code installed}, since the panel can be cleared
+     * behind the feed. Arrays compare by identity, and the window by its
+     * pyramid, bounds and edge details, so an edge detail that lands redraws
+     * the panel.
      */
     private record Fed(AudioClip clip, float[][] audio, PeakWindow peaks, int columns) {
     }
@@ -73,6 +76,12 @@ final class EditorWaveformFeed {
     private final Runnable removeDrainListener;
     private final ChangeListener<Number> widthListener;
     private Fed fed;
+    /**
+     * The picture installed for {@link #fed}: the panel clears itself when
+     * another clip is shown, so {@code fed} counts as shown only while the
+     * display still holds this very object (342-R51).
+     */
+    private WaveformData installed;
 
     EditorWaveformFeed(Sources sources) {
         this.sources = Objects.requireNonNull(sources, "sources must not be null");
@@ -93,6 +102,7 @@ final class EditorWaveformFeed {
             feed(clip);
         } else {
             fed = null;
+            installed = null;
         }
         syncCursor();
     }
@@ -160,10 +170,11 @@ final class EditorWaveformFeed {
             return;
         }
         Fed next = new Fed(clip, audio, peaks.get(), columns);
-        if (next.equals(fed)) {
+        if (next.equals(fed) && display().getWaveformData() == installed) {
             return;
         }
-        display().setWaveformData(peaks.get().waveform(columns));
+        installed = peaks.get().waveform(columns);
+        display().setWaveformData(installed);
         fed = next;
     }
 
@@ -171,6 +182,7 @@ final class EditorWaveformFeed {
         if (fed != null) {
             display().setWaveformData(null);
             fed = null;
+            installed = null;
         }
     }
 

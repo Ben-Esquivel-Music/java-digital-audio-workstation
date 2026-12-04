@@ -23,7 +23,11 @@ import java.util.Objects;
  * by its {@code gainDb} when it has none, and summed into the output buffer.
  * A take whose {@code SourceRateMetadata} names another native rate is
  * first converted to the bounce rate, as playback converts it, and its
- * window and gain points are read in frames of the converted buffer.
+ * window is read in frames of the converted buffer. The gain points of a
+ * clip with {@code SourceRateMetadata}, whatever its native rate, index
+ * the buffer playback reads, so a bounce told the playback rate reads
+ * them through that rate (342-R45); a bounce not told it, and a clip
+ * without rate metadata, read them in frames of the bounce rate.
  * Overlapping clips are mixed by simple summation, and the result is
  * clamped to {@code [-1.0, 1.0]}. The output is therefore a "raw" pre-fader
  * summing of the track's clip audio — no mixer-channel volume, pan, or
@@ -82,7 +86,7 @@ public final class TrackBouncer {
      *                                  or {@code channels} is not positive
      */
     public static float[][] bounce(Track track, int sampleRate, double tempo, int channels) {
-        return render(track, sampleRate, tempo, channels, null, QualityTier.MEDIUM);
+        return render(track, sampleRate, tempo, channels, sampleRate, null, QualityTier.MEDIUM);
     }
 
     /**
@@ -90,12 +94,16 @@ public final class TrackBouncer {
      * {@link #bounce(Track, int, double, int)} does, converting a take at
      * another native rate through {@code conversionCache} at {@code tier} —
      * for a bounce of what the person was just hearing, at the tier and
-     * from the cache playback uses.
+     * from the cache playback uses. A take with a native rate is ridden by
+     * its gain points as playback rides it at {@code playbackRateHz}, whose
+     * buffer they index (342-R45); a clip without one, whose raw buffer both
+     * read, keeps its points on the same frames.
      *
      * @param track           the track to bounce
      * @param sampleRate      the project sample rate in Hz
      * @param tempo           the project tempo in BPM
      * @param channels        the number of output channels (1 = mono, 2 = stereo)
+     * @param playbackRateHz  the rate playback runs at, in Hz
      * @param conversionCache the cache that holds playback's conversions
      * @param tier            the conversion quality
      * @return the bounced audio as {@code [channel][sample]} in [-1.0, 1.0],
@@ -103,17 +111,21 @@ public final class TrackBouncer {
      * @throws NullPointerException     if {@code track}, {@code conversionCache}
      *                                  or {@code tier} is null
      * @throws IllegalArgumentException if {@code sampleRate}, {@code tempo},
-     *                                  or {@code channels} is not positive
+     *                                  {@code channels} or {@code playbackRateHz}
+     *                                  is not positive
      */
-    public static float[][] bounce(Track track, int sampleRate, double tempo, int channels,
+    public static float[][] bounce(Track track, int sampleRate, double tempo, int channels, int playbackRateHz,
                                    SampleRateConversionCache conversionCache, QualityTier tier) {
         Objects.requireNonNull(conversionCache, "conversionCache must not be null");
         Objects.requireNonNull(tier, "tier must not be null");
-        return render(track, sampleRate, tempo, channels, conversionCache, tier);
+        if (playbackRateHz <= 0) {
+            throw new IllegalArgumentException("playbackRateHz must be positive: " + playbackRateHz);
+        }
+        return render(track, sampleRate, tempo, channels, playbackRateHz, conversionCache, tier);
     }
 
     /** The bounce; {@code conversionCache} is {@code null} for a conversion that is not kept. */
-    private static float[][] render(Track track, int sampleRate, double tempo, int channels,
+    private static float[][] render(Track track, int sampleRate, double tempo, int channels, int playbackRateHz,
                                     SampleRateConversionCache conversionCache, QualityTier tier) {
         Objects.requireNonNull(track, "track must not be null");
         if (sampleRate <= 0) {
@@ -157,7 +169,7 @@ public final class TrackBouncer {
         double samplesPerBeat = ClipSourceFrames.envelopeFramesPerBeat(sampleRate, tempo);
 
         for (AudioClip clip : clips) {
-            addClipWindow(output, clip, sampleRate, tempo, samplesPerBeat, conversionCache, tier);
+            addClipWindow(output, clip, sampleRate, tempo, samplesPerBeat, playbackRateHz, conversionCache, tier);
         }
 
         // Clamp to [-1.0, 1.0]
@@ -177,10 +189,15 @@ public final class TrackBouncer {
      * envelope when the clip has one and by {@code gainDb} otherwise — the
      * reads and the gain of {@code RenderPipeline.renderSegment}, read from
      * the buffer converted to {@code sampleRate} as playback reads it.
+     * {@code playbackRateHz} is the rate in whose frames the gain points of
+     * a clip with rate metadata are read: the playback rate when the caller
+     * names it (342-R45), the bounce rate for the four-argument bounce
+     * (342-R48). A clip without rate metadata is read raw by playback and
+     * here alike, so its points already name these frames.
      */
     private static void addClipWindow(float[][] output, AudioClip clip, int sampleRate, double tempo,
-                                      double samplesPerBeat, SampleRateConversionCache conversionCache,
-                                      QualityTier tier) {
+                                      double samplesPerBeat, int playbackRateHz,
+                                      SampleRateConversionCache conversionCache, QualityTier tier) {
         float[][] rawData = clip.getAudioData();
         if (ClipSourceFrames.attachedFrames(rawData) <= 0L) {
             return;
@@ -209,10 +226,16 @@ public final class TrackBouncer {
 
         float[] gains = new float[copyLength];
         ClipGainEnvelope envelope = clip.getGainEnvelope();
-        if (envelope != null) {
-            envelope.fillLinearGains(srcStart, gains, copyLength);
-        } else {
+        if (envelope == null) {
             Arrays.fill(gains, (float) Math.pow(10.0, clip.getGainDb() / 20.0));
+        } else if (clip.getSourceRateMetadata() != null && playbackRateHz != sampleRate) {
+            // 342-R46: each frame reads the stored envelope; a rescaled copy could merge two points and lose a level.
+            for (int f = 0; f < copyLength; f++) {
+                long playbackFrame = Math.round((srcStart + f) * (double) playbackRateHz / sampleRate);
+                gains[f] = (float) envelope.linearAtFrame(playbackFrame);
+            }
+        } else {
+            envelope.fillLinearGains(srcStart, gains, copyLength);
         }
 
         int clipChannels = clipData.length;

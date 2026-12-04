@@ -125,6 +125,43 @@ class EditorWaveformFeedTest {
         assertThat(onFx(() -> editor.getAudioEditorView().getClipNameLabel().getText())).isEqualTo("Loud half");
     }
 
+    /**
+     * 342-R51: selecting another clip clears the panel behind the feed; once
+     * the panel is wide again the shown clip's window is drawn, not a blank.
+     */
+    @Test
+    void aClipReselectedWhileThePanelWasCollapsedIsDrawnOnceThePanelIsWideAgain() throws Exception {
+        float[][] audio = silentThenLoud();
+        AudioClip loud = clip("Loud half", 2, 2, 2, audio);
+        AudioClip quiet = clip("Quiet half", 0, 2, 0, audio);
+        track.addClip(quiet);
+        track.addClip(loud);
+        EditorView editor = onFx(EditorView::new);
+        EditorWaveformFeed feed = onFx(() -> feed(editor, ClipAudioState::unmanaged));
+        WaveformDisplay display = editor.getWaveformDisplay();
+        runOnFx(() -> {
+            selection.selectClip(track, loud);
+            refresh(feed);
+        });
+        float[] first = onFx(() -> display.getWaveformData().maxValues());
+
+        runOnFx(() -> {
+            display.resize(0, 80);
+            selection.selectClip(track, quiet);
+            refresh(feed);
+            selection.selectClip(track, loud);
+            refresh(feed);
+            display.resize(200, 80);
+            while (!drains.isEmpty()) {
+                runDrains();
+            }
+        });
+
+        WaveformData shown = onFx(display::getWaveformData);
+        assertThat(shown).as("the panel draws the shown clip again").isNotNull();
+        assertThat(shown.maxValues()).as("the loud clip's own window").containsExactly(first);
+    }
+
     @Test
     void thePanelsFirstColumnNeverShowsTheFrameBeforeTheWindowAndShowsItsFirstFrameOnceSettled() throws Exception {
         // The window starts at frame 25 000, off the 64-frame grid.

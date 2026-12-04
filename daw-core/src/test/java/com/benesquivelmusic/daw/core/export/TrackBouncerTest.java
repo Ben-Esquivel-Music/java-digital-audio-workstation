@@ -1,6 +1,7 @@
 package com.benesquivelmusic.daw.core.export;
 
 import com.benesquivelmusic.daw.core.audio.AudioClip;
+import com.benesquivelmusic.daw.core.audio.SampleRateConversionCache;
 import com.benesquivelmusic.daw.core.track.Track;
 import com.benesquivelmusic.daw.core.track.TrackType;
 import com.benesquivelmusic.daw.sdk.audio.ClipGainEnvelope;
@@ -288,6 +289,62 @@ class TrackBouncerTest {
         assertThat(clipPeak).as("the clip's window is heard").isGreaterThan(0.1f);
         assertThat(firstMismatch).as("first frame that is not the converted second beat times the gain")
                 .isEqualTo(-1);
+    }
+
+    /**
+     * 342-R45: a take with a native rate is ridden in the frames of the
+     * buffer playback reads, so its export at another rate reaches each gain
+     * point at the beat where the person heard it.
+     */
+    @Test
+    void aTakesGainRideIsExportedAtTheBeatsPlaybackRodeItAt() {
+        Track track = rideTrack(SourceRateMetadata.of(96_000, 1));
+
+        float[][] result = TrackBouncer.bounce(track, 96_000, TEMPO, 1, 48_000,
+                new SampleRateConversionCache(), SampleRateConverter.QualityTier.MEDIUM);
+
+        assertThat(gainDb(result, 48_000)).as("beat 1, where the ride reaches -12 dB")
+                .isCloseTo(-12.0, offset(0.001));
+        assertThat(gainDb(result, 24_000)).as("beat 0.5, half-way down the ride")
+                .isCloseTo(-6.0, offset(0.001));
+    }
+
+    /**
+     * 342-R47: a clip without a native rate is read raw by playback and by
+     * the export alike, so its points keep naming the same samples.
+     */
+    @Test
+    void aClipWithoutANativeRateKeepsItsGainRideOnTheSameSamples() {
+        Track track = rideTrack(null);
+        ClipGainEnvelope ride = track.getClips().getFirst().getGainEnvelope();
+        float[] gains = new float[2 * 48_000];
+        ride.fillLinearGains(0L, gains, gains.length);
+
+        float[][] result = TrackBouncer.bounce(track, 96_000, TEMPO, 1, 48_000,
+                new SampleRateConversionCache(), SampleRateConverter.QualityTier.MEDIUM);
+
+        for (int frame : new int[] {0, 12_000, 24_000, 36_000, 48_000, 72_000, 95_999}) {
+            assertThat(result[0][frame]).as("frame %d", frame).isEqualTo(0.5f * gains[frame]);
+        }
+    }
+
+    /** Two beats at 96 kHz of a constant 0.5, ridden from 0 dB to -12 dB over beat 1 in 48 kHz frames. */
+    private static Track rideTrack(SourceRateMetadata metadata) {
+        float[][] data = new float[1][2 * 48_000];
+        Arrays.fill(data[0], 0.5f);
+        AudioClip clip = new AudioClip("ride", 0.0, 2.0, null);
+        clip.setAudioData(data);
+        clip.setSourceRateMetadata(metadata);
+        clip.setGainEnvelope(new ClipGainEnvelope(List.of(
+                new ClipGainEnvelope.BreakpointDb(0L, 0.0, CurveShape.LINEAR),
+                new ClipGainEnvelope.BreakpointDb(24_000L, -12.0, CurveShape.LINEAR))));
+        Track track = new Track("Audio 1", TrackType.AUDIO);
+        track.addClip(clip);
+        return track;
+    }
+
+    private static double gainDb(float[][] bounced, int frame) {
+        return 20.0 * Math.log10(bounced[0][frame] / 0.5);
     }
 
     @Test

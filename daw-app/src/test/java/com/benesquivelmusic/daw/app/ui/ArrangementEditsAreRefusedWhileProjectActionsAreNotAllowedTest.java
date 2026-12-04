@@ -15,6 +15,8 @@ import com.benesquivelmusic.daw.core.project.DawProject;
 import com.benesquivelmusic.daw.core.track.Track;
 import com.benesquivelmusic.daw.core.undo.UndoManager;
 import com.benesquivelmusic.daw.sdk.audio.AudioDeviceInfo;
+import com.benesquivelmusic.daw.sdk.audio.ClipGainEnvelope;
+import com.benesquivelmusic.daw.sdk.audio.CurveShape;
 import com.benesquivelmusic.daw.sdk.audio.DeviceId;
 import com.benesquivelmusic.daw.sdk.audio.MockAudioBackend;
 import com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata;
@@ -65,6 +67,7 @@ import java.util.stream.Stream;
 import static com.benesquivelmusic.daw.app.ui.SaveFlowFixture.onFx;
 import static com.benesquivelmusic.daw.app.ui.SaveFlowFixture.runOnFx;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.offset;
 
 /**
  * The arrangement lane's own handlers read the window's edit gate (PR #989
@@ -372,6 +375,39 @@ class ArrangementEditsAreRefusedWhileProjectActionsAreNotAllowedTest {
             peak = Math.max(peak, Math.abs(written[0][frame]));
         }
         assertThat(peak).as("the take's second beat is heard in its window").isGreaterThan(0.4f);
+    }
+
+    /**
+     * 342-R45, R50: while the engine runs at another rate than the project,
+     * a take's gain ride, drawn in the frames playback reads, is exported at
+     * the beats where it was heard.
+     */
+    @Test
+    void anExportedTakeKeepsItsGainRideAtTheBeatsItWasHeardWhileTheEngineRunsAtAnotherRate() throws Exception {
+        int engineRate = 96_000;
+        runOnFx(() -> rig.engine.setFormat(new AudioFormat(engineRate, 2, 16, 256)));
+        double tempo = onFx(() -> rig.project.getTransport().getTempo());
+        int framesPerBeat = (int) Math.round(FORMAT.sampleRate() * 60.0 / tempo);
+        long engineFramesPerBeat = Math.round(engineRate * 60.0 / tempo);
+        float[][] take = new float[1][2 * framesPerBeat];
+        Arrays.fill(take[0], 0.5f);
+        AudioClip ridden = new AudioClip("Take 2", 0.0, 2.0, null);
+        ridden.setAudioData(take);
+        ridden.setSourceRateMetadata(SourceRateMetadata.of((int) FORMAT.sampleRate(), 1));
+        ridden.setGainEnvelope(new ClipGainEnvelope(List.of(
+                new ClipGainEnvelope.BreakpointDb(0L, 0.0, CurveShape.LINEAR),
+                new ClipGainEnvelope.BreakpointDb(engineFramesPerBeat, -12.0, CurveShape.LINEAR))));
+        runOnFx(() -> rig.vox.addClip(ridden));
+        rig.allowed.set(true);
+        File target = workspace.resolve("ride.wav").toFile();
+
+        assertThat(onFx(() -> rig.controller.exportTrackAsWav(rig.vox, target))).as("admitted").isTrue();
+
+        float[][] written = WavFileReader.read(target.toPath()).audioData();
+        assertThat(written[0][framesPerBeat]).as("beat 1: the ride's -12 dB")
+                .isCloseTo((float) (0.5 * Math.pow(10.0, -12.0 / 20.0)), offset(0.001f));
+        assertThat(written[0][framesPerBeat / 2]).as("beat 0.5: half-way down the ride, -6 dB")
+                .isCloseTo((float) (0.5 * Math.pow(10.0, -6.0 / 20.0)), offset(0.001f));
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────

@@ -1860,7 +1860,8 @@ final class TrackStripController {
         int bitDepth = project.getFormat().bitDepth();
         int channels = project.getFormat().channels();
         double tempo = project.getTransport().getTempo();
-        float[][] audioData = TrackBouncer.bounce(track, sampleRate, tempo, channels,
+        int playbackRateHz = (int) Math.round(audioEngine.getFormat().sampleRate());
+        float[][] audioData = TrackBouncer.bounce(track, sampleRate, tempo, channels, playbackRateHz,
                 audioEngine.getSampleRateConversionCache(), audioEngine.getSrcQualityTier());
         if (audioData == null) {
             notificationBar.show(NotificationLevel.WARNING,
