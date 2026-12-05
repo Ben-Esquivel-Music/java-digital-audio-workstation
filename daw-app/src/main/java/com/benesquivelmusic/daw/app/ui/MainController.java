@@ -3065,11 +3065,10 @@ public final class MainController {
         // Story 333 — New creates its project's folder off the FX thread, after the UI was rebuilt for the
         // new project: the folder-dependent part of that rebuild follows once the folder exists.
         projectLifecycleController.setProjectFolderChangedHook(this::projectFolderChanged);
-        // Story 329 (D17) — a relink replaces a clip's audio, so the engine
-        // prepares the new audio for playback. The engine is built once, so
-        // it is captured once.
+        // A relink landing prepares its new audio once, after every clip of the source holds it
+        // (342-R109, 342-R115). The engine is built once, so it is captured once.
         if (audioEngine != null) {
-            projectLifecycleController.setClipConversionInvalidator(audioEngine::clipAudioReplaced);
+            projectLifecycleController.setRelinkedAudioPreparer(audioEngine::preparePlaybackConversions);
         }
         // Story 329 (D15) — "Relink Missing Assets…" follows the open's report.
         // The owner lives as long as this controller: the listener is never removed.

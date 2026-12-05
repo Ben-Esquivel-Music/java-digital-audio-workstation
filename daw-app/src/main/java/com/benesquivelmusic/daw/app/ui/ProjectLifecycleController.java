@@ -5883,14 +5883,15 @@ final class ProjectLifecycleController {
     }
 
     /**
-     * Sets what prepares a relinked clip's new audio for playback — the
-     * engine's {@code AudioEngine::clipAudioReplaced}, wired by
-     * {@code MainController} (decision D17).
+     * Sets what prepares relinked audio for playback — the engine's
+     * {@code AudioEngine::preparePlaybackConversions}, wired by
+     * {@code MainController} — run on the FX thread once per relink landing,
+     * after its last clip was re-pointed and before its repaint.
      *
-     * @param invalidator called with the id of each re-pointed clip
+     * @param preparer prepares every clip's new audio for playback
      */
-    void setClipConversionInvalidator(Consumer<String> invalidator) {
-        assetRelink.setInvalidator(invalidator);
+    void setRelinkedAudioPreparer(Runnable preparer) {
+        assetRelink.setRelinkedAudioPreparer(preparer);
     }
 
     /**

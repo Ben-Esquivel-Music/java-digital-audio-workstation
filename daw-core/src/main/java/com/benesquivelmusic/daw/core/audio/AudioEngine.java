@@ -6543,18 +6543,6 @@ public final class AudioEngine {
                 plannedGeneration);
     }
 
-    /**
-     * Prepares the new audio a clip was given for playback at the session
-     * rate. The conversion of the clip's old audio, if any, is kept while the
-     * session still holds that audio (the undo history, the clipboard) and is
-     * released after it has been collected.
-     *
-     * @param clipId the id of the clip whose audio was replaced
-     */
-    public void clipAudioReplaced(String clipId) {
-        preparePlaybackConversions();
-    }
-
     /** Drops every conversion and every pending or failed mark; called when a project is released. */
     public void releasePlaybackConversions() {
         srcCache.invalidateAll();

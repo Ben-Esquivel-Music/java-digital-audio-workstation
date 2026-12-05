@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.benesquivelmusic.daw.app.ui.OpenProjectFixture.onFx;
@@ -78,7 +79,7 @@ class RelinkMissingAssetTest {
     private final AtomicReference<Path> pick = new AtomicReference<>();
     private final List<String> confirmations = new CopyOnWriteArrayList<>();
     private final AtomicBoolean confirmAnswer = new AtomicBoolean();
-    private final List<String> invalidated = new CopyOnWriteArrayList<>();
+    private final AtomicInteger preparations = new AtomicInteger();
 
     @BeforeEach
     void createTheController() throws Exception {
@@ -101,7 +102,7 @@ class RelinkMissingAssetTest {
                 confirmations.add(message);
                 return confirmAnswer.get();
             });
-            lifecycle.setClipConversionInvalidator(invalidated::add);
+            lifecycle.setRelinkedAudioPreparer(preparations::incrementAndGet);
         });
     }
 
@@ -158,8 +159,7 @@ class RelinkMissingAssetTest {
         assertThat(onFx(() -> fixture.project.get().isDirty())).as("a relink is an edit").isTrue();
         assertThat(onFx(dialog::rowNodes)).as("the row is gone").isEmpty();
         assertThat(onFx(() -> fixture.audio().report().isEmpty())).isTrue();
-        assertThat(invalidated).as("the clip's cached sample-rate conversions are dropped")
-                .containsExactly(clip.getId());
+        assertThat(preparations).as("the new audio is prepared for playback once").hasValue(1);
         assertThat(fixture.repaints.get()).as("one repaint").isEqualTo(repaintsAtOpen + 1);
         assertThat(onFx(() -> fixture.undoManager.get().canUndo())).as("not an undo-stack entry").isFalse();
 
@@ -169,6 +169,42 @@ class RelinkMissingAssetTest {
                 .contains("source-file=\"audio/found/tone.wav\"")
                 .doesNotContain(copy.toString())
                 .doesNotContain(source.toString());
+    }
+
+    @Test
+    void aSourceHeldByTwoClipsIsPreparedForPlaybackOnceAfterBothClipsHoldItsAudio() throws Exception {
+        Path source = OpenProjectFixture.wav(workspace.resolve("library").resolve("tone.wav"), 48_000, 1.0, 220.0);
+        OpenProjectFixture.SavedProject saved = fixture.projectOnDisk("Relink Shared", source, source);
+        Path copy = workspace.resolve("found").resolve("tone.wav");
+        Files.createDirectories(copy.getParent());
+        Files.move(source, copy);
+        pick.set(copy);
+        List<List<float[][]>> heldAtPreparation = new CopyOnWriteArrayList<>();
+        runOnFx(() -> fixture.lifecycle().setRelinkedAudioPreparer(() -> {
+            preparations.incrementAndGet();
+            List<float[][]> held = new ArrayList<>();
+            for (Track track : fixture.project.get().getTracks()) {
+                for (AudioClip clip : track.getClips()) {
+                    held.add(clip.getAudioData());
+                }
+            }
+            heldAtPreparation.add(held);
+        }));
+        assertThat(onFx(() -> fixture.lifecycle().loadProjectFromPath(saved.directory()))).isTrue();
+        MissingAssetsDialog dialog = onlyDialog();
+        List<AudioClip> clips = fixture.liveClips();
+        assertThat(clips).as("fixture: one clip per import").hasSize(2);
+        assertThat(onFx(dialog::rowNodes)).as("non-vacuity: both clips share the one missing source").hasSize(1);
+
+        runOnFx(() -> button(dialog.rowNodes().getFirst(), "missing-assets-locate-file").fire());
+        runWorkersThenPulse();
+
+        float[][] relinked = clips.getFirst().getAudioData();
+        assertThat(relinked).as("the located file's audio is attached").isNotNull();
+        assertThat(clips.getLast().getAudioData()).as("both clips hold the one decoded file").isSameAs(relinked);
+        assertThat(preparations).as("prepared for playback once per relink").hasValue(1);
+        assertThat(heldAtPreparation.getFirst()).as("every holder held the new audio when it was prepared")
+                .hasSize(2).allSatisfy(held -> assertThat(held).isSameAs(relinked));
     }
 
     @Test
@@ -264,7 +300,7 @@ class RelinkMissingAssetTest {
         assertThat(clip.getSourceSegmentPaths()).as("declined: nothing changed").containsExactlyElementsOf(original);
         assertThat(clip.getAudioData()).isNull();
         assertThat(onFx(() -> fixture.project.get().isDirty())).isFalse();
-        assertThat(invalidated).isEmpty();
+        assertThat(preparations).as("nothing prepared").hasValue(0);
         runOnFx(() -> {
             assertThat(dialog.rowNodes()).as("the row stays").hasSize(1);
             assertThat(button(dialog.rowNodes().getFirst(), "missing-assets-locate-file").isDisabled())
@@ -375,7 +411,7 @@ class RelinkMissingAssetTest {
         assertThat(clip.getSourceFilePath()).as("not re-pointed").isEqualTo(source.toString());
         assertThat(clip.getAudioData()).isNull();
         assertThat(onFx(() -> fixture.project.get().isDirty())).isFalse();
-        assertThat(invalidated).isEmpty();
+        assertThat(preparations).as("nothing prepared").hasValue(0);
         assertThat(onFx(() -> fixture.lifecycle().assetRelink()
                 .statusOf(fixture.audio().currentGeneration().orElseThrow(), asset)))
                 .isInstanceOfSatisfying(AssetRelinkFlow.RowStatus.Refused.class,
@@ -408,7 +444,7 @@ class RelinkMissingAssetTest {
         assertThat(clip.getSourceFilePath()).as("declined: nothing changed").isEqualTo(source.toString());
         assertThat(clip.getAudioData()).isNull();
         assertThat(onFx(() -> fixture.project.get().isDirty())).isFalse();
-        assertThat(invalidated).isEmpty();
+        assertThat(preparations).as("nothing prepared").hasValue(0);
         runOnFx(() -> {
             assertThat(dialog.rowNodes()).hasSize(1);
             assertThat(button(dialog.rowNodes().getFirst(), "missing-assets-locate-file").isDisabled()).isFalse();
@@ -482,7 +518,7 @@ class RelinkMissingAssetTest {
         assertThat(firstClip.getAudioData()).isNull();
         assertThat(onFx(() -> fixture.project.get())).isSameAs(secondProject);
         assertThat(onFx(secondProject::isDirty)).isFalse();
-        assertThat(invalidated).isEmpty();
+        assertThat(preparations).as("nothing prepared").hasValue(0);
         assertThat(fixture.repaints.get()).as("nothing repainted").isEqualTo(repaints);
     }
 

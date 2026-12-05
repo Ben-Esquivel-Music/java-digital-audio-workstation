@@ -198,7 +198,7 @@ class TakeLaneAssetsTest {
         RelinkPreparation prepared = new AssetRelinker().prepare(AssetRelinker.request(project, row.reference()),
                 relocated);
         assertThat(prepared).isInstanceOf(RelinkPreparation.Candidate.class);
-        AssetRelinker.Applied applied = AssetRelinker.apply((RelinkPreparation.Candidate) prepared, id -> { });
+        AssetRelinker.Applied applied = AssetRelinker.apply((RelinkPreparation.Candidate) prepared);
 
         assertThat(applied.relinked()).as("the relink reaches the lane clip").containsExactly(unselectedLap);
         assertThat(unselectedLap.getSourceSegmentPaths()).containsExactly(relocated.toString());
