@@ -1,5 +1,7 @@
 package com.benesquivelmusic.daw.app.ui;
 
+import com.benesquivelmusic.daw.app.ui.marshal.FxDispatcher;
+import com.benesquivelmusic.daw.app.ui.status.ProjectOperationProgress;
 import com.benesquivelmusic.daw.core.audio.AudioFormat;
 import com.benesquivelmusic.daw.core.export.WavExporter;
 import com.benesquivelmusic.daw.core.project.DawProject;
@@ -78,10 +80,11 @@ class AudioImportControllerTest {
         return result.get();
     }
 
-    private AudioImportController createController(DawProject project, MixerView mixerView) {
+    private AudioImportController createController(DawProject project, MixerView mixerView,
+                                                   HeldImportWorker worker) {
         // Drop-on-existing-track never creates a track, so the track-strip /
         // track-creation / stage suppliers are never invoked (lazy Suppliers).
-        return new AudioImportController(new AudioImportController.Deps(
+        AudioImportController controller = new AudioImportController(new AudioImportController.Deps(
                 () -> project,
                 UndoManager::new,
                 () -> null,
@@ -94,7 +97,11 @@ class AudioImportControllerTest {
                 () -> { },
                 (message, icon) -> { },
                 (level, message) -> { },
-                () -> true));
+                () -> true,
+                new ProjectOperationProgress(new FxDispatcher()),
+                new FxDispatcher()));
+        controller.setDecodeWorker(worker);
+        return controller;
     }
 
     private Path createTestWav(String fileName) throws IOException {
@@ -123,11 +130,13 @@ class AudioImportControllerTest {
         transport.play();                  // rolling + claimed → seeks are deferred
 
         MixerView mixerView = callOnFxThread(() -> new MixerView(project));
-        AudioImportController controller = createController(project, mixerView);
-
         double dropBeat = 8.0;
-        boolean success = callOnFxThread(
-                () -> controller.importAudioFile(wavFile, targetTrack, dropBeat));
+        boolean success;
+        try (HeldImportWorker worker = HeldImportWorker.released()) {
+            AudioImportController controller = createController(project, mixerView, worker);
+            success = callOnFxThread(() -> controller.importAudioFile(wavFile, targetTrack, dropBeat));
+            worker.awaitLanded();
+        }
 
         assertThat(success).isTrue();
         assertThat(targetTrack.getClips()).hasSize(1);
@@ -159,10 +168,12 @@ class AudioImportControllerTest {
         transport.setPositionInBeats(3.0);
 
         MixerView mixerView = callOnFxThread(() -> new MixerView(project));
-        AudioImportController controller = createController(project, mixerView);
-
-        boolean success = callOnFxThread(
-                () -> controller.importAudioFile(wavFile, targetTrack, 5.0));
+        boolean success;
+        try (HeldImportWorker worker = HeldImportWorker.released()) {
+            AudioImportController controller = createController(project, mixerView, worker);
+            success = callOnFxThread(() -> controller.importAudioFile(wavFile, targetTrack, 5.0));
+            worker.awaitLanded();
+        }
 
         assertThat(success).isTrue();
         assertThat(targetTrack.getClips()).hasSize(1);

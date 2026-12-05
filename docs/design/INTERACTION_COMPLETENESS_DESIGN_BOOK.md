@@ -551,6 +551,16 @@ pointer move. The presenter is the *only* renderer of drag state — surfaces ne
 hand-roll their own ghosts (the slip/trim previews already drawn by the canvas migrate
 into it in story 343's cleanup or are explicitly exempted as tool-local previews).
 
+*As built in story 343: the arrangement's layer is `ArrangementDragLayer` (scene-graph
+nodes on the canvas only during a drag), drawn by `ClipDragFeedback` for clip drags and
+`ArrangementFileDropTarget` for file and Browser drops. Browser and rack rows get no
+overlay: their drag image is a picture of the row (`ListDragGhost`), and a rack reorder
+tints the target row. No modifier cursor is shown: a clip drag passes the advisor no
+modifiers, its no-drop cursor (`RefusalCursor`, drawn by the application) comes from the
+destination computation, and a file drag's copy cursor is the operating system's. A Browser drag's
+`update(...)` is called by the arrangement's drop target; `BrowserPanel` only begins and
+ends it. Slip and trim previews are exempted and stay on the canvas.*
+
 ### 3.5 The invalidation ledger
 
 A small taxonomy of repaint causes, each with a declared scope:
@@ -699,6 +709,13 @@ keyboard slip share `ClipSourceFrames.sourceLengthBeats`.*
 | dock drags | Drop-zone highlight visibly wins for all five zones | Dedicated overlay or cascade-safe rule — never an equal-specificity class fighting `.content-area` (`styles.css:1274/1365`) |
 | file drop → import | Async decode with `ProjectOperationProgress`; **all** dropped files imported; drop beat passed as a parameter, transport untouched | `AudioImportController.java:98/224/226` violations retired |
 
+*As built in story 343: beginDrag draws nothing; the ghost appears at the first pointer
+move, and the source clip stays drawn in place, unmarked. There is no modifier cursor,
+only the no-drop cursor (§3.4). The dock highlight is an overlay node
+(`.dock-drop-zone-overlay`, `DockDropZones`) over the hovered zone's content; a zone with
+no node bound (LEFT by default) shows none. All supported dropped files are imported
+(`AudioImportQueue`); unsupported ones are named in one warning.*
+
 ### 5.4 Shortcut safety contract (story 344)
 
 | Rule | Detail | Proof |
@@ -808,6 +825,11 @@ Two scans:
 canvas reads rate and tempo at paint), so they leave the seam list instead of gaining a
 caller. `setWaveformData` feeds the Editor panel from `EditorWaveformFeed`; that wiring
 is read from production bytecode by `ArrangementViewportWiringTest`.*
+
+*As built in story 343: harness B still does not exist, so story 343 extends no ledger.
+`DragVisualAdvisor.update` is called by `ClipDragFeedback`, `ArrangementFileDropTarget`
+and `InsertEffectRack`, and `currentVisualState` by the first two; that wiring is read
+from production bytecode by `DragFeedbackWiringTest`.*
 
 ### 6.3 Harness C — visual conformance (lands with story 347)
 
@@ -968,10 +990,18 @@ advisor into arrangement and mixer drag sources (existing)**; the dock drop-zone
 highlight made cascade-proof for all five zones; audio import moved to a background
 thread with progress, importing every dropped file, drop beat passed as a parameter.
 
+*As built in story 343: a Browser drag's `update(...)` comes from the arrangement's
+drop target, not from `BrowserPanel`'s handlers, and the dock highlight is an overlay
+node, shown over every zone that has a node bound (LEFT has none by default).*
+
 **Proof.** Dragging a clip shows a ghost at the snapped position and the drop lane
 highlighted (nothing renders today); Esc visibly reverts; every dock zone's highlight
 visible over its content; a 10-file drop imports 10 files without freezing the UI or
 moving the playhead.
+
+*As built in story 343: the multi-file test drops three files, the dock overlay is
+tested on one zone with opaque content, and the playhead test predates the story (the
+drop beat was already a parameter since story 315).*
 
 **Unblocks.** Stage 6 (MIDI drag-moves inherit the presenter); trustworthy browser →
 arrangement workflows for sample-based sessions.
@@ -1090,6 +1120,12 @@ no longer reads samples. The Editor's
 `AudioEditorView` and its `WaveformDisplay` are fed by `EditorWaveformFeed`; only the
 Album Assembly previews stay empty. `ArrangementCanvas.setSamplesPerBeat` and
 `setSessionRateHz` (the `:175/185` seams) are removed.*
+
+*As built in story 343: the presenter is `ArrangementDragLayer`, `ClipDragFeedback`,
+`ArrangementFileDropTarget` and `ListDragGhost`, and `DragVisualAdvisor.update` has
+production callers; the dock highlight is `DockDropZones`' overlay
+(`.dock-drop-target-active` is gone); the import runs on `AudioImportQueue` over
+`AudioFileImporter.decode` and `place`.*
 
 ## Appendix B — Cross-references
 

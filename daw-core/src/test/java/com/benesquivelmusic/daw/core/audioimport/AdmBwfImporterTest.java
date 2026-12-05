@@ -182,6 +182,23 @@ class AdmBwfImporterTest {
     }
 
     @Test
+    void placingAnAdmFileListsEveryTrackItCreated() throws IOException {
+        Path admFile = exportSimpleAdm("placed.wav");
+        DawProject project = new DawProject("p", AudioFormat.STUDIO_QUALITY);
+
+        DecodedAudioFile decoded = AudioFileImporter.decode(admFile, (int) project.getFormat().sampleRate());
+        AudioPlacement placement = new AudioFileImporter(project).place(decoded, 2.0, null);
+
+        assertThat(placement.createdTracks()).as("the bed track and the object track")
+                .hasSize(2).containsExactlyElementsOf(project.getTracks());
+        assertThat(placement.clips()).hasSize(2);
+        assertThat(placement.clips()).allSatisfy(placed -> {
+            assertThat(placed.track().getClips()).containsExactly(placed.clip());
+            assertThat(placed.clip().getStartBeat()).isEqualTo(2.0);
+        });
+    }
+
+    @Test
     void shouldExposeDetailedAdmResult() throws IOException {
         Path admFile = exportSimpleAdm("detailed.wav");
         DawProject project = new DawProject("p", AudioFormat.STUDIO_QUALITY);

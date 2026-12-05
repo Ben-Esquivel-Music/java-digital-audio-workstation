@@ -6,7 +6,7 @@ package com.benesquivelmusic.daw.core.clip;
  *
  * <p>Callers should catch this exception and surface its
  * {@link #getMessage() message} on the status bar — e.g. "Move refused: 1
- * clip is time-locked. Unlock it (Ctrl+Shift+L) and try again." Once
+ * clip is time-locked, so nothing was changed." Once
  * caught, the model is guaranteed to be unchanged: the affected actions
  * perform an up-front lock check before mutating any clip state.</p>
  */
@@ -46,10 +46,8 @@ public final class LockedClipException extends RuntimeException {
     private static String buildMessage(String operation, int count) {
         String op = operation == null || operation.isBlank() ? "Operation" : operation;
         return count == 1
-                ? op + " refused: 1 clip is time-locked. "
-                + "Unlock it (Ctrl+Shift+L) and try again."
-                : op + " refused: " + count + " clips are time-locked. "
-                + "Unlock them (Ctrl+Shift+L) and try again.";
+                ? op + " refused: 1 clip is time-locked, so nothing was changed."
+                : op + " refused: " + count + " clips are time-locked, so nothing was changed.";
     }
 
     /**

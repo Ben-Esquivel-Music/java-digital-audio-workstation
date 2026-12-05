@@ -2,6 +2,7 @@ package com.benesquivelmusic.daw.app.ui.dock;
 
 import javafx.scene.Group;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.Pane;
 
 import org.junit.jupiter.api.Test;
 
@@ -39,12 +40,12 @@ class DockDropZonesBindNodeTest {
 
     @Test
     void bindNodeAttachesToTheSuppliedNode() {
-        DockDropZones zones = new DockDropZones(new Group());
         HBox strip = new HBox();
+        Pane root = new Pane(strip);
+        DockDropZones zones = new DockDropZones(root);
         zones.bindNode(strip, DockZone.BOTTOM);
-        // The active highlight class is only ever added by the installed
-        // drag handlers, so a freshly-bound node starts clean.
-        assertThat(strip.getStyleClass())
-                .doesNotContain(DockDropZones.DROP_TARGET_ACTIVE_CLASS);
+        // The highlight overlay is only ever added by the installed drag
+        // handlers, so a freshly-bound node shows none.
+        assertThat(root.getChildren()).containsExactly(strip);
     }
 }

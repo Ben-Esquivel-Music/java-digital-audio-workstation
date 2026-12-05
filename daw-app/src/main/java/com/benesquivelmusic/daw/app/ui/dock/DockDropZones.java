@@ -4,12 +4,16 @@ import com.benesquivelmusic.daw.app.ui.layout.PanelDockRequestedEvent;
 
 import javafx.beans.property.ObjectProperty;
 import javafx.event.EventHandler;
+import javafx.geometry.Bounds;
 import javafx.scene.Node;
 import javafx.scene.input.DragEvent;
 import javafx.scene.input.Dragboard;
 import javafx.scene.input.TransferMode;
+import javafx.scene.layout.Pane;
 import javafx.scene.layout.Region;
 
+import java.util.IdentityHashMap;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -46,27 +50,42 @@ import java.util.Objects;
  *
  * <p>A {@link DragEvent} with a real {@link Dragboard} cannot be built
  * headless, so the side-effecting cores take already-extracted values:
- * {@link #applyHighlight(Region, boolean)} and
+ * {@link #applyHighlight(Node, boolean)} and
  * {@link #fireDock(DockZone, String)}. The installed handlers are thin
  * adapters over those.</p>
+ *
+ * <h2>The highlight</h2>
+ *
+ * <p>The hovered zone is shown by an overlay node above the zone's content,
+ * not by a background on the zone node: the zone's own content is opaque and
+ * would hide a background, and a style class on the zone node competes with
+ * the zone's own background rules. The overlay is an unmanaged,
+ * mouse-transparent child of the event target (the {@code rootPane}), laid
+ * over the zone node's bounds, so it never takes the drag events from the
+ * zone under it; it is in the scene graph only while a dock drag hovers the
+ * zone.</p>
  */
 public final class DockDropZones {
 
-    /** Style class toggled on a zone node while a dock drag hovers it. */
-    public static final String DROP_TARGET_ACTIVE_CLASS = "dock-drop-target-active";
+    /** Style class of the overlay shown over a zone while a dock drag hovers it. */
+    public static final String OVERLAY_STYLE_CLASS = "dock-drop-zone-overlay";
 
     private final Node eventTarget;
+    private final Pane overlayHost;
+    private final Map<Node, Region> overlays = new IdentityHashMap<>();
 
     /**
      * Creates a drop-zone controller that fires dock events on
      * {@code eventTarget} (the {@code rootPane}, so events bubble to the
-     * MainController bridge).
+     * MainController bridge). When {@code eventTarget} is a {@link Pane} the
+     * highlight overlays are its children; otherwise no highlight is shown.
      *
      * @param eventTarget node that {@link PanelDockRequestedEvent}s are
      *                    fired on (non-null)
      */
     public DockDropZones(Node eventTarget) {
         this.eventTarget = Objects.requireNonNull(eventTarget, "eventTarget must not be null");
+        this.overlayHost = eventTarget instanceof Pane pane ? pane : null;
     }
 
     /**
@@ -119,26 +138,41 @@ public final class DockDropZones {
     }
 
     /**
-     * Adds or removes the {@link #DROP_TARGET_ACTIVE_CLASS} highlight on a
-     * zone node. Per UI Design Book §7.3 the active state is a background
-     * swap to {@code -accent-soft} via this style class — never a border —
-     * and it is instantaneous (no fade, per the Reduce-Motion default of
-     * story 279).
+     * Shows or removes the highlight overlay over a zone node. It is laid
+     * over the node's current bounds on every call, and it is instantaneous
+     * (no fade, per the Reduce-Motion default of story 279).
      *
      * @param zoneNode the node occupying the dock slot
      * @param active   {@code true} to highlight, {@code false} to clear
      */
-    void applyHighlight(Region zoneNode, boolean active) {
-        if (zoneNode == null) {
+    void applyHighlight(Node zoneNode, boolean active) {
+        if (zoneNode == null || overlayHost == null) {
             return;
         }
-        if (active) {
-            if (!zoneNode.getStyleClass().contains(DROP_TARGET_ACTIVE_CLASS)) {
-                zoneNode.getStyleClass().add(DROP_TARGET_ACTIVE_CLASS);
+        if (!active) {
+            Region overlay = overlays.remove(zoneNode);
+            if (overlay != null) {
+                overlayHost.getChildren().remove(overlay);
             }
-        } else {
-            zoneNode.getStyleClass().remove(DROP_TARGET_ACTIVE_CLASS);
+            return;
         }
+        Region overlay = overlays.computeIfAbsent(zoneNode, _ -> newOverlay());
+        if (overlayHost.getChildren().indexOf(overlay) != overlayHost.getChildren().size() - 1) {
+            overlayHost.getChildren().remove(overlay);
+            overlayHost.getChildren().add(overlay);
+        }
+        Bounds bounds = overlayHost.sceneToLocal(zoneNode.localToScene(zoneNode.getLayoutBounds()));
+        if (bounds != null) {
+            overlay.resizeRelocate(bounds.getMinX(), bounds.getMinY(), bounds.getWidth(), bounds.getHeight());
+        }
+    }
+
+    private static Region newOverlay() {
+        Region overlay = new Region();
+        overlay.getStyleClass().add(OVERLAY_STYLE_CLASS);
+        overlay.setManaged(false);
+        overlay.setMouseTransparent(true);
+        return overlay;
     }
 
     /**
@@ -161,10 +195,6 @@ public final class DockDropZones {
      * tracks the currently bound node so the highlight targets it directly
      * (rather than {@code DragEvent.getSource()}, which JavaFX rewrites per
      * node on bubble — {@code feedback_javafx_bubbling_event_test_pitfall.md}).
-     * The highlight is applied only when the slot node is a {@link Region}
-     * (every real {@code BorderPane} child here is one); for the rare
-     * non-{@code Region} node the accept/drop logic still works, only the
-     * background swap is skipped.
      */
     private final class SlotBinding {
         private final DockZone zone;
@@ -235,9 +265,7 @@ public final class DockDropZones {
         }
 
         private void highlightBoundNode(Node node, boolean active) {
-            if (node instanceof Region region) {
-                applyHighlight(region, active);
-            }
+            applyHighlight(node, active);
         }
 
         private boolean hasDockPayload(DragEvent event) {

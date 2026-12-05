@@ -17,8 +17,8 @@ import java.util.UUID;
  *
  * <p>Intended to back the "Lock selected" / "Unlock selected"
  * context-menu items and the {@code Ctrl+L} / {@code Ctrl+Shift+L}
- * shortcuts in the UI layer (the actual menu/shortcut wiring lives in
- * {@code daw-app} and is not part of this core PR). Setting the flag
+ * shortcuts in the UI layer; no menu item or shortcut in {@code daw-app}
+ * calls it yet. Setting the flag
  * through this action — rather than calling
  * {@link Clip#setLocked(boolean)} directly — places the toggle on the
  * undo stack so users can {@code Ctrl+Z} an accidental lock change.</p>

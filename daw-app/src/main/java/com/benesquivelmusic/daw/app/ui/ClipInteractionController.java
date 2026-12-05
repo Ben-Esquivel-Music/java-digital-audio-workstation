@@ -1,9 +1,9 @@
 package com.benesquivelmusic.daw.app.ui;
 
-import com.benesquivelmusic.daw.app.ui.drag.DragSourceKind;
 import com.benesquivelmusic.daw.app.ui.drag.DragVisualAdvisor;
 import com.benesquivelmusic.daw.core.audio.*;
 import com.benesquivelmusic.daw.core.automation.*;
+import com.benesquivelmusic.daw.core.clip.LockedClipException;
 import com.benesquivelmusic.daw.core.midi.MidiClip;
 import com.benesquivelmusic.daw.core.project.edit.RippleEditService;
 import com.benesquivelmusic.daw.core.project.edit.RippleValidationException;
@@ -11,12 +11,15 @@ import com.benesquivelmusic.daw.core.track.Track;
 import com.benesquivelmusic.daw.core.track.TrackType;
 import com.benesquivelmusic.daw.core.undo.UndoManager;
 import com.benesquivelmusic.daw.sdk.edit.RippleMode;
+import javafx.beans.value.ObservableValue;
 import javafx.scene.Cursor;
+import javafx.scene.Scene;
 import javafx.scene.control.ContextMenu;
 import javafx.scene.control.MenuItem;
 import javafx.scene.control.Tooltip;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
+import javafx.stage.Window;
 
 import java.util.*;
 import java.util.function.BiConsumer;
@@ -136,6 +139,8 @@ final class ClipInteractionController {
     private Track dragSourceTrack;
     private int dragSourceTrackIndex = -1;
     private double dragStartBeat;
+    private double dragPressX;
+    private double dragPressY;
     private boolean groupDrag;
     // Time-selection snapshot captured at drag-start, before the click clears it.
     private OptionalDouble dragSelectionStart = OptionalDouble.empty();
@@ -174,12 +179,14 @@ final class ClipInteractionController {
      */
     private double dragClipOriginalStartBeat;
 
+    /** Draws the clip drag from the shared advisor's state; shows nothing until both are installed. */
+    private final ClipDragFeedback dragFeedback;
+
     /**
-     * Shared {@link DragVisualAdvisor} consulted on every clip-drag
-     * gesture (story 197). Optional — when {@code null} clip drags fall
-     * back to the legacy direct-manipulation behaviour.
+     * Whether the window the canvas is in now has the focus; null outside a
+     * window. Held so its listener lives as long as the canvas does.
      */
-    private DragVisualAdvisor dragVisualAdvisor;
+    private final ObservableValue<Boolean> canvasWindowFocused;
 
     // Drag state for automation breakpoint moves
     private AutomationPoint dragAutomationPoint;
@@ -237,6 +244,10 @@ final class ClipInteractionController {
                 canvas::computeLaneY,
                 canvas::mainLaneHeight));
         canvas.setGainEnvelopes(gainEnvelopeHandler::envelopeOf);
+        this.dragFeedback = new ClipDragFeedback(canvas, deps.tracks());
+        this.canvasWindowFocused = canvas.sceneProperty()
+                .flatMap(Scene::windowProperty)
+                .flatMap(Window::focusedProperty);
     }
 
     /**
@@ -258,6 +269,13 @@ final class ClipInteractionController {
                 ev.consume();
             }
         });
+        // A window that loses the pointer or the focus (Alt+Tab mid-drag) sends
+        // no mouse release on Windows; the drag ends as Esc ends it.
+        canvasWindowFocused.addListener((observable, wasFocused, focused) -> {
+            if (!Boolean.TRUE.equals(focused)) {
+                cancelClipDragInProgress();
+            }
+        });
         updateCursor();
     }
 
@@ -268,6 +286,14 @@ final class ClipInteractionController {
         if (deps.activeTool().get() != EditTool.PENCIL) {
             gainEnvelopeHandler.abandonDrag();
         }
+        if (deps.activeTool().get() != EditTool.POINTER) {
+            // A tool change ends a clip drag in progress as Esc does; the rest of its gesture moves nothing.
+            cancelClipDragInProgress();
+        }
+        showToolCursor();
+    }
+
+    private void showToolCursor() {
         Cursor cursor = switch (deps.activeTool().get()) {
             case POINTER -> Cursor.DEFAULT;
             case PENCIL -> Cursor.CROSSHAIR;
@@ -456,6 +482,7 @@ final class ClipInteractionController {
         // does not carry into this one — it would otherwise take over this
         // gesture's release. The other gesture states are not reset here.
         cancelClipDragInProgress();
+        dragFeedback.finishRevert();
         subLaneLocating = false;
         gainEnvelopeHandler.abandonDrag();
         int trackIndex = trackIndexAt(event.getY());
@@ -739,10 +766,15 @@ final class ClipInteractionController {
             return;
         }
 
-        if (deps.activeTool().get() != EditTool.POINTER || dragClip == null) {
+        if (dragClip == null) {
             return;
         }
-        // Drag preview is visual only — the actual move happens on release
+        if (deps.activeTool().get() != EditTool.POINTER) {
+            cancelClipDragInProgress();
+            return;
+        }
+        // The model moves only at the release; this draws where it would land.
+        dragFeedback.show(clipDragDestinationAt(event.getX(), event.getY()), dragSnap(), event.getY());
     }
 
     private void onMouseReleased(MouseEvent event) {
@@ -895,19 +927,61 @@ final class ClipInteractionController {
             cancelClipDragInProgress();
             return;
         }
-        double beat = beatAt(event.getX());
-        double snappedNewStart = snapBeat(
-                Math.max(0.0, beat - (dragStartBeat - dragClip.getStartBeat())));
-        double beatDelta = snappedNewStart - dragClip.getStartBeat();
+        // The same computation drew the ghost: the clips land where it was.
+        ClipDragDestination destination = clipDragDestinationAt(event.getX(), event.getY());
+        if (!destination.valid()) {
+            deps.updateStatusBar().accept(destination.reason());
+            cancelClipDragInProgress();
+            return;
+        }
+        boolean landed;
+        try {
+            landed = commitClipDrag(destination);
+        } catch (LockedClipException e) {
+            deps.updateStatusBar().accept(e.getMessage());
+            landed = false;
+        }
+        if (!landed) {
+            cancelClipDragInProgress();
+            return;
+        }
 
-        int targetTrackIndex = trackIndexAt(event.getY());
+        dragClip = null;
+        dragSourceTrack = null;
+        dragSourceTrackIndex = -1;
+        groupDrag = false;
+        dragSelectionStart = OptionalDouble.empty();
+        dragSelectionEnd = OptionalDouble.empty();
+        dragFeedback.commit();
+        showToolCursor();
+    }
 
-        if (groupDrag && targetTrackIndex >= 0) {
+    /** Where the clip drag in progress would land with the pointer at {@code (x, y)}. */
+    private ClipDragDestination clipDragDestinationAt(double x, double y) {
+        ClipDragDestination.Gesture gesture = new ClipDragDestination.Gesture(dragClip, dragSourceTrack,
+                dragSourceTrackIndex, dragStartBeat - dragClip.getStartBeat(), groupDrag,
+                groupDrag ? deps.selectionModel().get().getSelectedClips() : List.of());
+        return ClipDragDestination.compute(gesture, beatAt(x), trackIndexAt(y), isClick(dragPressX, dragPressY, x, y),
+                deps.tracks().get(), dragSnap());
+    }
+
+    private DragSnap dragSnap() {
+        boolean enabled = deps.snapEnabled().getAsBoolean();
+        return new DragSnap(enabled, enabled ? deps.gridResolution().get() : null, deps.beatsPerBar().getAsInt());
+    }
+
+    /**
+     * Moves the dragged clips to {@code destination}, a valid one.
+     *
+     * @return whether the release landed: {@code false} when a ripple move was refused
+     */
+    private boolean commitClipDrag(ClipDragDestination destination) {
+        if (groupDrag) {
             // Group move: move all selected clips by the same delta
-            int trackDelta = targetTrackIndex - dragSourceTrackIndex;
+            int trackDelta = destination.trackDelta();
+            double beatDelta = destination.beatDelta();
             List<ClipboardEntry> selected = deps.selectionModel().get().getSelectedClips();
-            if (!selected.isEmpty()
-                    && (Math.abs(beatDelta) > 0.001 || trackDelta != 0)) {
+            if (destination.moves()) {
                 List<Map.Entry<Track, AudioClip>> entries = new ArrayList<>();
                 for (ClipboardEntry entry : selected) {
                     entries.add(Map.entry(entry.sourceTrack(), entry.clip()));
@@ -936,53 +1010,47 @@ final class ClipInteractionController {
                 deps.selectionModel().get().selectClip(dragSourceTrack, dragClip);
                 deps.refreshCanvas().run();
             }
-        } else if (targetTrackIndex >= 0) {
-            Track targetTrack = deps.tracks().get().get(targetTrackIndex);
-            if (targetTrack == dragSourceTrack) {
-                // Same track — only move the beat position
-                if (Math.abs(beatDelta) > 0.001) {
-                    executeMove(dragClip, dragSourceTrack, snappedNewStart);
-                }
-            } else {
-                // Cross-track move: remove from source, update position, add to target
-                // (Ripple semantics do not apply to cross-track moves — the source
-                // track closes the gap only when an explicit delete occurs.)
-                deps.undoManager().get().execute(new CrossTrackMoveAction(
-                        dragSourceTrack, targetTrack, dragClip, snappedNewStart));
-                deps.refreshCanvas().run();
-            }
+            return true;
         }
-
-        dragClip = null;
-        dragSourceTrack = null;
-        dragSourceTrackIndex = -1;
-        groupDrag = false;
-        dragSelectionStart = OptionalDouble.empty();
-        dragSelectionEnd = OptionalDouble.empty();
-        notifyAdvisorCommitClipDrag();
+        Track targetTrack = destination.grabbedTarget();
+        if (targetTrack == dragSourceTrack) {
+            // Same track — only move the beat position
+            return !destination.moves() || executeMove(dragClip, dragSourceTrack, destination.snappedStart());
+        }
+        // Cross-track move: remove from source, update position, add to target
+        // (Ripple semantics do not apply to cross-track moves — the source
+        // track closes the gap only when an explicit delete occurs.)
+        deps.undoManager().get().execute(new CrossTrackMoveAction(
+                dragSourceTrack, targetTrack, dragClip, destination.snappedStart()));
+        deps.refreshCanvas().run();
+        return true;
     }
 
     /**
      * Executes a same-track clip move, routing through the {@link RippleEditService}
      * when the project's {@link RippleMode} is active. Falls back to a plain
-     * {@link MoveClipAction} when ripple is {@link RippleMode#OFF} or when
-     * ripple validation rejects the edit (the user is notified in that case).
+     * {@link MoveClipAction} when ripple is {@link RippleMode#OFF}.
+     *
+     * @return {@code false} when ripple validation refused the move (the user
+     *         is notified), {@code true} when it moved
      */
-    private void executeMove(AudioClip clip, Track track, double newStartBeat) {
+    private boolean executeMove(AudioClip clip, Track track, double newStartBeat) {
         RippleMode mode = deps.rippleMode().get();
         if (mode == RippleMode.OFF) {
             deps.undoManager().get().execute(new MoveClipAction(track, clip, newStartBeat));
             deps.refreshCanvas().run();
-            return;
+            return true;
         }
         try {
             deps.undoManager().get().execute(RippleEditService.buildRippleMove(
                     clip, track, newStartBeat, mode, deps.tracks().get(),
                     dragSelectionStart, dragSelectionEnd));
             deps.refreshCanvas().run();
+            return true;
         } catch (RippleValidationException e) {
             deps.showNotification().accept(NotificationLevel.ERROR,
                     "Move cancelled — ripple would overlap clips: " + e.getMessage());
+            return false;
         }
     }
 
@@ -1051,8 +1119,10 @@ final class ClipInteractionController {
                 dragSourceTrack = track;
                 dragSourceTrackIndex = trackIndex;
                 dragStartBeat = beat;
+                dragPressX = event.getX();
+                dragPressY = event.getY();
                 dragClipOriginalStartBeat = clip.getStartBeat();
-                notifyAdvisorBeginClipDrag(clip, event.getScreenX(), event.getScreenY());
+                dragFeedback.begin(clip, event.getScreenX(), event.getScreenY());
             } else {
                 deps.selectionModel().get().selectClip(track, clip);
                 deps.refreshCanvas().run();
@@ -1061,8 +1131,10 @@ final class ClipInteractionController {
                 dragSourceTrack = track;
                 dragSourceTrackIndex = trackIndex;
                 dragStartBeat = beat;
+                dragPressX = event.getX();
+                dragPressY = event.getY();
                 dragClipOriginalStartBeat = clip.getStartBeat();
-                notifyAdvisorBeginClipDrag(clip, event.getScreenX(), event.getScreenY());
+                dragFeedback.begin(clip, event.getScreenX(), event.getScreenY());
             }
             LOG.fine(() -> "Pointer: selected clip '" + clip.getName() + "' at beat " + beat);
             return;
@@ -1382,12 +1454,17 @@ final class ClipInteractionController {
      * @param advisor the shared advisor, or {@code null} to disable
      */
     void setDragVisualAdvisor(DragVisualAdvisor advisor) {
-        this.dragVisualAdvisor = advisor;
+        dragFeedback.setAdvisor(advisor);
     }
 
     /** Returns the advisor, primarily for tests. */
     DragVisualAdvisor getDragVisualAdvisor() {
-        return dragVisualAdvisor;
+        return dragFeedback.advisor();
+    }
+
+    /** Installs the arrangement's drag layer, on which a clip drag is drawn. */
+    void setDragLayer(ArrangementDragLayer layer) {
+        dragFeedback.setLayer(layer);
     }
 
     /**
@@ -1424,58 +1501,9 @@ final class ClipInteractionController {
         dragSelectionStart = OptionalDouble.empty();
         dragSelectionEnd = OptionalDouble.empty();
         deps.refreshCanvas().run();
-
-        if (dragVisualAdvisor != null
-                && dragVisualAdvisor.state() == DragVisualAdvisor.State.DRAGGING) {
-            try {
-                DragVisualAdvisor.CancelRevert revert = dragVisualAdvisor.cancel();
-                // Defer revertCompleted() until the cancel-revert animation
-                // duration has elapsed so the presenter can play the slide-
-                // back animation (Story 197). Uses PauseTransition which
-                // fires on the FX Application Thread.
-                javafx.animation.PauseTransition pause = new javafx.animation.PauseTransition(
-                        javafx.util.Duration.millis(revert.duration().toMillis()));
-                pause.setOnFinished(_ -> {
-                    if (dragVisualAdvisor.state() == DragVisualAdvisor.State.REVERTING) {
-                        dragVisualAdvisor.revertCompleted();
-                    }
-                });
-                pause.play();
-            } catch (RuntimeException ignored) {
-                // never break the underlying drag
-            }
-        }
-    }
-
-    private void notifyAdvisorBeginClipDrag(AudioClip clip, double screenX, double screenY) {
-        if (dragVisualAdvisor == null
-                || dragVisualAdvisor.state() != DragVisualAdvisor.State.IDLE) {
-            return;
-        }
-        try {
-            String label = clip.getName();
-            if (label == null || label.isEmpty()) {
-                label = "clip";
-            }
-            dragVisualAdvisor.beginDrag(
-                    DragSourceKind.CLIP, label,
-                    screenX, screenY,
-                    /* ghostWidth */ 80, /* ghostHeight */ 24);
-        } catch (RuntimeException ignored) {
-            // never break clip drag
-        }
-    }
-
-    private void notifyAdvisorCommitClipDrag() {
-        if (dragVisualAdvisor == null
-                || dragVisualAdvisor.state() != DragVisualAdvisor.State.DRAGGING) {
-            return;
-        }
-        try {
-            dragVisualAdvisor.commit();
-        } catch (RuntimeException ignored) {
-            // never break clip drag
-        }
+        dragFeedback.revert();
+        // The cursor the press found may belong to a tool changed since.
+        showToolCursor();
     }
 
 }

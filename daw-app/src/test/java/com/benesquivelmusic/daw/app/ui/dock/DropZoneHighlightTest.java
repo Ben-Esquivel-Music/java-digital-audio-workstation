@@ -1,65 +1,111 @@
 package com.benesquivelmusic.daw.app.ui.dock;
 
-import javafx.scene.Group;
+import com.benesquivelmusic.daw.app.ui.JavaFxToolkitExtension;
+import com.benesquivelmusic.daw.app.ui.theme.ThemeManager;
+
+import javafx.application.Platform;
+import javafx.geometry.Bounds;
+import javafx.scene.Node;
+import javafx.scene.Scene;
+import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.Region;
+import javafx.scene.layout.VBox;
+import javafx.scene.paint.Color;
+import javafx.scene.paint.Paint;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 
 /**
- * Story 288 — {@code DropZoneHighlightTest}. A dock drag-over adds the
- * {@code dock-drop-target-active} style class to the hovered zone; a
- * drag-exit (or drop) removes it. Per UI Design Book §7.3 the active state
- * is a background swap via this style class (mapped to {@code -accent-soft}
- * in {@code styles.css}), never a border, and is instantaneous (no fade,
- * per the Reduce-Motion default of story 279).
- *
- * <p>The test drives the extracted {@link DockDropZones#applyHighlight(
- * Region, boolean)} core (the installed {@code DRAG_OVER}/{@code
- * DRAG_EXITED} handlers call it). It is pure style-class manipulation —
- * headless-safe, no rasterisation
- * ({@code feedback_javafx_headless_test_pitfalls.md}) — and needs no
- * started toolkit.</p>
+ * A dock drag over a zone whose content is opaque: the highlight is an
+ * overlay above that content, over the zone's bounds, painted from the
+ * stylesheet, and it takes no pointer events; it is gone once the drag
+ * leaves.
  */
+@ExtendWith(JavaFxToolkitExtension.class)
 class DropZoneHighlightTest {
 
     @Test
-    void applyHighlightTogglesActiveStyleClass() {
-        DockDropZones zones = new DockDropZones(new Group());
-        Region zone = new Region();
+    void theHighlightIsAnOverlayAboveTheZonesOpaqueContent() throws Exception {
+        Map<String, Object> seen = onFx(() -> {
+            BorderPane root = new BorderPane();
+            root.getStyleClass().add("root-pane");
+            Region content = new Region();
+            content.setStyle("-fx-background-color: -surface-1;");
+            VBox zone = new VBox(content);
+            VBox.setVgrow(content, javafx.scene.layout.Priority.ALWAYS);
+            root.setTop(new Region());
+            root.setCenter(zone);
+            Scene scene = new Scene(root, 400, 300);
+            ThemeManager.getDefault().applyTo(scene);
+            root.applyCss();
+            root.layout();
 
-        assertThat(zone.getStyleClass())
-                .doesNotContain(DockDropZones.DROP_TARGET_ACTIVE_CLASS);
+            DockDropZones zones = new DockDropZones(root);
+            zones.applyHighlight(zone, true);
+            zones.applyHighlight(zone, true);
+            List<Node> overlays = overlaysIn(root);
+            Region overlay = (Region) overlays.getFirst();
+            root.applyCss();
+            Paint fill = overlay.getBackground() == null ? null : overlay.getBackground().getFills().getFirst().getFill();
+            Bounds zoneBounds = zone.localToScene(zone.getLayoutBounds());
+            Bounds overlayBounds = overlay.localToScene(overlay.getLayoutBounds());
+            int overlayIndex = root.getChildren().indexOf(overlay);
+            int zoneIndex = root.getChildren().indexOf(zone);
 
-        zones.applyHighlight(zone, true);
-        assertThat(zone.getStyleClass())
-                .as("highlight adds the active class")
-                .contains(DockDropZones.DROP_TARGET_ACTIVE_CLASS);
+            zones.applyHighlight(zone, false);
+            return Map.of("count", overlays.size(), "above", overlayIndex > zoneIndex,
+                    "zone", zoneBounds, "overlay", overlayBounds, "transparent", overlay.isMouseTransparent(),
+                    "fill", fill == null ? Color.TRANSPARENT : fill, "after", overlaysIn(root).size());
+        });
 
-        zones.applyHighlight(zone, false);
-        assertThat(zone.getStyleClass())
-                .as("clearing removes the active class")
-                .doesNotContain(DockDropZones.DROP_TARGET_ACTIVE_CLASS);
+        assertThat(seen.get("count")).as("one overlay, however often the drag moves").isEqualTo(1);
+        assertThat(seen.get("above")).as("drawn above the zone's content").isEqualTo(true);
+        Bounds zone = (Bounds) seen.get("zone");
+        Bounds overlay = (Bounds) seen.get("overlay");
+        assertThat(zone.getWidth()).as("premise: the zone has a size").isPositive();
+        assertThat(overlay.getMinX()).isCloseTo(zone.getMinX(), within(0.5));
+        assertThat(overlay.getMinY()).isCloseTo(zone.getMinY(), within(0.5));
+        assertThat(overlay.getWidth()).isCloseTo(zone.getWidth(), within(0.5));
+        assertThat(overlay.getHeight()).isCloseTo(zone.getHeight(), within(0.5));
+        assertThat(seen.get("transparent")).as("the zone under it keeps the drag events").isEqualTo(true);
+        assertThat(seen.get("fill")).isInstanceOf(Color.class);
+        assertThat(((Color) seen.get("fill")).getOpacity()).as("the stylesheet paints it").isPositive();
+        assertThat(seen.get("after")).as("gone once the drag leaves").isEqualTo(0);
     }
 
-    @Test
-    void applyHighlightIsIdempotent() {
-        DockDropZones zones = new DockDropZones(new Group());
-        Region zone = new Region();
+    private static List<Node> overlaysIn(BorderPane root) {
+        return root.getChildren().stream()
+                .filter(node -> node.getStyleClass().contains(DockDropZones.OVERLAY_STYLE_CLASS)).toList();
+    }
 
-        zones.applyHighlight(zone, true);
-        zones.applyHighlight(zone, true); // second activate must not duplicate
-
-        assertThat(zone.getStyleClass().stream()
-                .filter(DockDropZones.DROP_TARGET_ACTIVE_CLASS::equals)
-                .count())
-                .as("the active class appears at most once")
-                .isEqualTo(1L);
-
-        zones.applyHighlight(zone, false);
-        zones.applyHighlight(zone, false); // second clear is a harmless no-op
-        assertThat(zone.getStyleClass())
-                .doesNotContain(DockDropZones.DROP_TARGET_ACTIVE_CLASS);
+    private static <T> T onFx(Callable<T> body) throws Exception {
+        AtomicReference<T> result = new AtomicReference<>();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        CountDownLatch latch = new CountDownLatch(1);
+        Platform.runLater(() -> {
+            try {
+                result.set(body.call());
+            } catch (Throwable t) {
+                failure.set(t);
+            } finally {
+                latch.countDown();
+            }
+        });
+        assertThat(latch.await(5, TimeUnit.SECONDS)).as("the FX thread ran the step").isTrue();
+        if (failure.get() != null) {
+            throw new AssertionError("failed on the FX thread", failure.get());
+        }
+        return result.get();
     }
 }

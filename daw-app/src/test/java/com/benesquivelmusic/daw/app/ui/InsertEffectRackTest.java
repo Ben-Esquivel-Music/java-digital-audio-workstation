@@ -1,5 +1,8 @@
 package com.benesquivelmusic.daw.app.ui;
 
+import com.benesquivelmusic.daw.app.ui.drag.DragSourceKind;
+import com.benesquivelmusic.daw.app.ui.drag.DragVisualAdvisor;
+import com.benesquivelmusic.daw.app.ui.theme.ThemeManager;
 import com.benesquivelmusic.daw.core.mixer.InsertEffectFactory;
 import com.benesquivelmusic.daw.core.mixer.InsertEffectType;
 import com.benesquivelmusic.daw.core.mixer.InsertSlot;
@@ -10,7 +13,11 @@ import com.benesquivelmusic.daw.sdk.audio.AudioProcessor;
 
 import javafx.application.Platform;
 import javafx.scene.Parent;
+import javafx.scene.Scene;
 import javafx.scene.control.ToggleButton;
+import javafx.scene.layout.Region;
+import javafx.scene.layout.StackPane;
+import javafx.scene.paint.Color;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -98,6 +105,48 @@ class InsertEffectRackTest {
         // Still 9 children (1 header + 1 populated + 7 empty)
         assertThat(rack.getChildren()).hasSize(9);
         assertThat(channel.getInsertCount()).isEqualTo(1);
+    }
+
+    @Test
+    void aReorderDragPaintsTheRowUnderItWithTheStylesheet() throws Exception {
+        MixerChannel channel = new MixerChannel("Test");
+        channel.addInsert(InsertEffectFactory.createSlot(InsertEffectType.COMPRESSOR, 2, 44100.0));
+        InsertEffectRack rack = createOnFxThread(channel, null);
+        AtomicReference<Color> highlighted = new AtomicReference<>();
+        AtomicReference<Color> expected = new AtomicReference<>();
+        AtomicBoolean clearedAfter = new AtomicBoolean();
+        runOnFxThread(() -> {
+            DragVisualAdvisor advisor = new DragVisualAdvisor();
+            rack.setDragVisualAdvisor(advisor);
+            Region probe = new Region();
+            probe.getStyleClass().add("drop-target-active");
+            StackPane root = new StackPane(rack, probe);
+            root.getStyleClass().add("root-pane");
+            Scene scene = new Scene(root, 300, 400);
+            ThemeManager.getDefault().applyTo(scene);
+            Region row = (Region) rack.lookup(".insert-slot-populated");
+            advisor.beginDrag(DragSourceKind.PLUGIN, "Compressor", 0, 0, 100, 40);
+
+            rack.showReorderTarget(row, true);
+            root.applyCss();
+            highlighted.set(firstFill(row));
+            expected.set(firstFill(probe));
+            rack.showReorderTarget(row, false);
+            root.applyCss();
+            clearedAfter.set(firstFill(row) == null || firstFill(row).getOpacity() == 0);
+        });
+
+        assertThat(expected.get()).as("premise: the stylesheet resolves the drop-target tint").isNotNull();
+        assertThat(highlighted.get()).as("the row under the drag shows the drop-target tint")
+                .isEqualTo(expected.get());
+        assertThat(clearedAfter.get()).as("and loses it when the drag leaves").isTrue();
+    }
+
+    private static Color firstFill(Region region) {
+        if (region.getBackground() == null || region.getBackground().getFills().isEmpty()) {
+            return null;
+        }
+        return region.getBackground().getFills().getFirst().getFill() instanceof Color color ? color : null;
     }
 
     @Test

@@ -117,25 +117,7 @@ public final class GroupMoveClipsAction implements UndoableAction {
         newTracks.clear();
         previousOwners.clear();
 
-        // Clamp the beat delta once for the whole group so that the
-        // earliest clip does not go below beat 0 and relative spacing
-        // is preserved.
-        double minimumStartBeat = Double.POSITIVE_INFINITY;
-        for (Map.Entry<Track, AudioClip> entry : entries) {
-            minimumStartBeat = Math.min(minimumStartBeat, entry.getValue().getStartBeat());
-        }
-        double effectiveBeatDelta = Math.max(beatDelta, -minimumStartBeat);
-
-        // Precompute track-index map for O(1) cross-track lookups.
-        Map<Track, Integer> trackIndex;
-        if (trackDelta != 0 && !allTracks.isEmpty()) {
-            trackIndex = new HashMap<>(allTracks.size());
-            for (int i = 0; i < allTracks.size(); i++) {
-                trackIndex.put(allTracks.get(i), i);
-            }
-        } else {
-            trackIndex = Map.of();
-        }
+        List<Destination> moves = destinations(entries, beatDelta, trackDelta, allTracks);
 
         boolean firstExecute = clearsOwners == null;
         if (firstExecute) {
@@ -149,18 +131,8 @@ public final class GroupMoveClipsAction implements UndoableAction {
             previousTracks.add(sourceTrack);
             previousOwners.add(clip.compOutputOwner().orElse(null));
 
-            double newStart = clip.getStartBeat() + effectiveBeatDelta;
-            Track targetTrack = sourceTrack;
-
-            if (trackDelta != 0 && !allTracks.isEmpty()) {
-                Integer sourceIdx = trackIndex.get(sourceTrack);
-                if (sourceIdx != null) {
-                    int targetIdx = sourceIdx + trackDelta;
-                    if (targetIdx >= 0 && targetIdx < allTracks.size()) {
-                        targetTrack = allTracks.get(targetIdx);
-                    }
-                }
-            }
+            double newStart = moves.get(i).startBeat();
+            Track targetTrack = moves.get(i).targetTrack();
 
             if (targetTrack != sourceTrack) {
                 boolean removed = sourceTrack.removeClip(clip);
@@ -194,6 +166,79 @@ public final class GroupMoveClipsAction implements UndoableAction {
             }
             newTracks.add(targetTrack);
         }
+    }
+
+    /**
+     * Where one clip of a group move lands.
+     *
+     * @param sourceTrack the track the clip is on before the move
+     * @param clip        the clip
+     * @param targetTrack the track it lands on (its source track when the
+     *                    track offset leads outside the track list)
+     * @param startBeat   the start beat it lands at
+     */
+    public record Destination(Track sourceTrack, AudioClip clip, Track targetTrack, double startBeat) {
+    }
+
+    /**
+     * Computes where each clip of a group move lands, without moving any:
+     * every clip shifts by {@code beatDelta}, clamped once for the group so
+     * the earliest clip stays at beat 0 or later, and moves {@code trackDelta}
+     * tracks; a clip whose target index falls outside {@code allTracks} (or
+     * whose source track is not in it) stays on its source track.
+     * {@link #execute()} moves the clips to exactly these destinations.
+     *
+     * @param entries    the (track, clip) pairs to move
+     * @param beatDelta  the beat offset before the group clamp
+     * @param trackDelta the track offset (positive = down)
+     * @param allTracks  the ordered track list; {@code null} or empty
+     *                   disables cross-track movement
+     * @return one destination per entry, in entry order
+     */
+    public static List<Destination> destinations(List<Map.Entry<Track, AudioClip>> entries,
+                                                 double beatDelta,
+                                                 int trackDelta,
+                                                 List<Track> allTracks) {
+        Objects.requireNonNull(entries, "entries must not be null");
+        List<Track> tracks = allTracks != null ? allTracks : List.of();
+        // Clamp the beat delta once for the whole group so that the
+        // earliest clip does not go below beat 0 and relative spacing
+        // is preserved.
+        double minimumStartBeat = Double.POSITIVE_INFINITY;
+        for (Map.Entry<Track, AudioClip> entry : entries) {
+            minimumStartBeat = Math.min(minimumStartBeat, entry.getValue().getStartBeat());
+        }
+        double effectiveBeatDelta = Math.max(beatDelta, -minimumStartBeat);
+
+        // Precompute track-index map for O(1) cross-track lookups.
+        Map<Track, Integer> trackIndex;
+        if (trackDelta != 0 && !tracks.isEmpty()) {
+            trackIndex = new HashMap<>(tracks.size());
+            for (int i = 0; i < tracks.size(); i++) {
+                trackIndex.put(tracks.get(i), i);
+            }
+        } else {
+            trackIndex = Map.of();
+        }
+
+        List<Destination> destinations = new ArrayList<>(entries.size());
+        for (Map.Entry<Track, AudioClip> entry : entries) {
+            Track sourceTrack = entry.getKey();
+            AudioClip clip = entry.getValue();
+            Track targetTrack = sourceTrack;
+            if (trackDelta != 0 && !tracks.isEmpty()) {
+                Integer sourceIdx = trackIndex.get(sourceTrack);
+                if (sourceIdx != null) {
+                    int targetIdx = sourceIdx + trackDelta;
+                    if (targetIdx >= 0 && targetIdx < tracks.size()) {
+                        targetTrack = tracks.get(targetIdx);
+                    }
+                }
+            }
+            destinations.add(new Destination(sourceTrack, clip, targetTrack,
+                    clip.getStartBeat() + effectiveBeatDelta));
+        }
+        return destinations;
     }
 
     @Override
