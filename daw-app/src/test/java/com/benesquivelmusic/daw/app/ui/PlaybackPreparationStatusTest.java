@@ -97,6 +97,39 @@ class PlaybackPreparationStatusTest {
     }
 
     @Test
+    void aPreparationThatStartsAndEndsBeforeOnePulseStillPostsTheReadyLineWithTheCurrentFailedCount()
+            throws Exception {
+        counts.pending = 3;
+        deliverStateChange();
+        counts.pending = 0;
+        counts.failed = 2;
+        deliverStateChange();
+        assertThat(statusBar.get()).as("premise")
+                .isEqualTo("Audio ready for playback at 48 kHz; 2 sources could not be prepared");
+
+        counts.pending = 1;
+        status.stateChanged();
+        counts.pending = 0;
+        counts.failed = 3;
+        status.stateChanged();
+        runOnFx(dispatcher::pulse);
+        runOnFx(() -> { });
+
+        assertThat(statusBar.get()).isEqualTo("Audio ready for playback at 48 kHz; 3 sources could not be prepared");
+        assertThat(operationNames()).isEmpty();
+    }
+
+    @Test
+    void aStateChangeWithNothingSeenPendingLeavesTheStatusBarAlone() throws Exception {
+        runOnFx(() -> statusBar.set("Project saved"));
+        counts.failed = 1;
+
+        deliverStateChange();
+
+        assertThat(statusBar.get()).isEqualTo("Project saved");
+    }
+
+    @Test
     void aFailedSourceIsOneErrorNotificationNamingItsClips() {
         status.conversionFailed("Vocal", 0, 44_100, "not enough memory");
         status.conversionFailed("Drums", 2, 48_000, "bad buffer");

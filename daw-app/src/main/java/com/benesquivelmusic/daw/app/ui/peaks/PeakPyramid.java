@@ -10,9 +10,12 @@ import java.util.Optional;
  * frames; each level above halves the bucket count, up to a single bucket.
  * A bucket holds the smallest and the largest sample across all channels
  * (342-R2: one envelope folded across the channels, never a mono sum) and
- * the mean square of those samples, the true power the Editor's RMS fill
- * shows. NaN and infinite samples are left out. The frame count is the
- * shortest channel's length, so no channel is read past its end.</p>
+ * the mean square of all its samples, the true power the Editor's RMS fill
+ * shows. NaN and infinite samples are left out of the minimum and maximum
+ * and count as silence in the mean square (342-R36), so every level pools
+ * its children's mean squares weighted by their frames, exactly. The frame
+ * count is the shortest channel's length, so no channel is read past its
+ * end.</p>
  *
  * <p>Immutable and holding no reference to the buffer it summarises, so a
  * cache can key it weakly on that buffer. Views read it only through a
@@ -31,7 +34,8 @@ public final class PeakPyramid {
      *
      * @param min        the smallest sample, across all channels
      * @param max        the largest sample, across all channels
-     * @param meanSquare the mean of the squared samples
+     * @param meanSquare the sum of the squared finite samples over the count of
+     *                   all samples, frames times channels
      */
     public record Peak(float min, float max, double meanSquare) {
     }
@@ -206,7 +210,6 @@ public final class PeakPyramid {
             float lowest = Float.POSITIVE_INFINITY;
             float highest = Float.NEGATIVE_INFINITY;
             double squares = 0.0;
-            int counted = 0;
             for (float[] channel : audio) {
                 for (int frame = start; frame < end; frame++) {
                     float sample = channel[frame];
@@ -214,13 +217,12 @@ public final class PeakPyramid {
                         lowest = Math.min(lowest, sample);
                         highest = Math.max(highest, sample);
                         squares += (double) sample * sample;
-                        counted++;
                     }
                 }
             }
             min[bucket] = lowest;
             max[bucket] = highest;
-            meanSquare[bucket] = counted == 0 ? 0.0f : (float) (squares / counted);
+            meanSquare[bucket] = (float) (squares / ((double) (end - start) * audio.length));
         }
         mins[0] = min;
         maxs[0] = max;

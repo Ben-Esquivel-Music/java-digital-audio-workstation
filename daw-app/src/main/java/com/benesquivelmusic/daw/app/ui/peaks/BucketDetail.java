@@ -6,23 +6,25 @@ package com.benesquivelmusic.daw.app.ui.peaks;
  * without reading a raw sample on the FX thread (342-R33).
  *
  * <p>Per frame it holds the smallest and the largest finite sample across
- * all channels, and the sum and count of their squares. Built on a compute
- * thread; immutable and holding no reference to the buffer.</p>
+ * all channels and the sum of their squares; with the channel count, that
+ * gives the mean square the pyramid gives, a non-finite sample counting as
+ * silence (342-R36). Built on a compute thread; immutable and holding no
+ * reference to the buffer.</p>
  */
 final class BucketDetail {
 
     private final long startFrame;
+    private final int channels;
     private final float[] mins;
     private final float[] maxs;
     private final double[] squares;
-    private final int[] counts;
 
-    private BucketDetail(long startFrame, float[] mins, float[] maxs, double[] squares, int[] counts) {
+    private BucketDetail(long startFrame, int channels, float[] mins, float[] maxs, double[] squares) {
         this.startFrame = startFrame;
+        this.channels = channels;
         this.mins = mins;
         this.maxs = maxs;
         this.squares = squares;
-        this.counts = counts;
     }
 
     /**
@@ -40,33 +42,30 @@ final class BucketDetail {
         float[] mins = new float[length];
         float[] maxs = new float[length];
         double[] squares = new double[length];
-        int[] counts = new int[length];
         for (int offset = 0; offset < length; offset++) {
             float lowest = Float.POSITIVE_INFINITY;
             float highest = Float.NEGATIVE_INFINITY;
             double sum = 0.0;
-            int counted = 0;
             for (float[] channel : audio) {
                 float sample = channel[(int) start + offset];
                 if (Float.isFinite(sample)) {
                     lowest = Math.min(lowest, sample);
                     highest = Math.max(highest, sample);
                     sum += (double) sample * sample;
-                    counted++;
                 }
             }
             mins[offset] = lowest;
             maxs[offset] = highest;
             squares[offset] = sum;
-            counts[offset] = counted;
         }
-        return new BucketDetail(start, mins, maxs, squares, counts);
+        return new BucketDetail(start, audio == null ? 0 : audio.length, mins, maxs, squares);
     }
 
     /**
      * Summarises the source frames {@code [from, to)}, which lie inside this
-     * bucket. A range with no finite sample has a minimum above its maximum
-     * and a mean square of {@code 0}.
+     * bucket: the sum of the squared finite samples over all the range's
+     * samples, frames times channels. A range with no finite sample has a
+     * minimum above its maximum and a mean square of {@code 0}.
      *
      * @param from the first source frame
      * @param to   the source frame after the range
@@ -78,13 +77,12 @@ final class BucketDetail {
         float min = Float.POSITIVE_INFINITY;
         float max = Float.NEGATIVE_INFINITY;
         double sum = 0.0;
-        long counted = 0L;
         for (int offset = first; offset < end; offset++) {
             min = Math.min(min, mins[offset]);
             max = Math.max(max, maxs[offset]);
             sum += squares[offset];
-            counted += counts[offset];
         }
-        return new PeakPyramid.Peak(min, max, counted == 0L ? 0.0 : sum / counted);
+        long samples = (long) Math.max(0, end - first) * channels;
+        return new PeakPyramid.Peak(min, max, samples == 0L ? 0.0 : sum / samples);
     }
 }

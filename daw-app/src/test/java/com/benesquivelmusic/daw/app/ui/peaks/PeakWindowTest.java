@@ -77,6 +77,19 @@ class PeakWindowTest {
         assertThat(overview.rmsValues()[1]).isCloseTo(0.5f, within(1e-6f));
     }
 
+    @Test
+    void aNonFiniteSampleCountsAsSilenceInAnEdgeColumnsMeanSquare() {
+        float[][] audio = new float[1][128];
+        audio[0][0] = 1.0f;
+        for (int frame = 1; frame < 64; frame++) {
+            audio[0][frame] = Float.NaN;
+        }
+
+        PeakWindow window = settledCache().window(audio, 0, 100).orElseThrow();
+
+        assertThat(window.read(0, 100, 100).orElseThrow().meanSquare()).isCloseTo(0.01, within(1e-9));
+    }
+
     /** Summaries and drains run at once: every edge detail is ready on the first read. */
     private static PeakCache settledCache() {
         return new PeakCache(Runnable::run, Runnable::run);

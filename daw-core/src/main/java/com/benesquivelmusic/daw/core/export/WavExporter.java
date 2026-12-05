@@ -101,6 +101,17 @@ public final class WavExporter {
         if (bitDepth != 8 && bitDepth != 16 && bitDepth != 24 && bitDepth != 32) {
             throw new IllegalArgumentException("bitDepth must be 8, 16, 24, or 32: " + bitDepth);
         }
+        // A WAV frame holds one sample per channel: padding a short channel would write silence the
+        // source never had, and dropping a long channel's extra frames would lose audio.
+        int frames = Objects.requireNonNull(audioData[0], "audioData channel 0 must not be null").length;
+        for (int channel = 1; channel < audioData.length; channel++) {
+            float[] samples = Objects.requireNonNull(audioData[channel],
+                    "audioData channel " + channel + " must not be null");
+            if (samples.length != frames) {
+                throw new IllegalArgumentException("audioData channel " + channel + " has " + samples.length
+                        + " frames but channel 0 has " + frames);
+            }
+        }
     }
 
     private static void writeValidated(float[][] audioData, int sampleRate, int bitDepth,

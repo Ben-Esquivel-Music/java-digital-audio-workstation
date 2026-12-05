@@ -45,6 +45,22 @@ class PeakPyramidTest {
                 .as("a malformed buffer summarises to nothing, never an exception").isTrue();
     }
 
+    @Test
+    void aNonFiniteSampleCountsAsSilenceInTheMeanSquareAtEveryZoom() {
+        float[][] audio = new float[1][128];
+        audio[0][0] = 1.0f;
+        for (int frame = 1; frame < 64; frame++) {
+            audio[0][frame] = Float.NaN;
+        }
+        PeakPyramid pyramid = PeakPyramid.of(audio);
+
+        for (int framesPerColumn : new int[]{128, 64}) {
+            assertThat(pyramid.read(0, 128, framesPerColumn).orElseThrow().meanSquare())
+                    .as("mean square at %d frames per column", framesPerColumn)
+                    .isCloseTo(1.0 / 128, within(1e-9));
+        }
+    }
+
     private static void assertMatchesScan(PeakPyramid pyramid, float[][] audio, int from, int to, int framesPerColumn) {
         float min = Float.POSITIVE_INFINITY;
         float max = Float.NEGATIVE_INFINITY;

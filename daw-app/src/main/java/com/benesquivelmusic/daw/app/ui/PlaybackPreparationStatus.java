@@ -6,6 +6,7 @@ import com.benesquivelmusic.daw.core.audio.PlaybackConversionPreparer;
 
 import java.math.BigDecimal;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
@@ -16,13 +17,23 @@ import java.util.function.Consumer;
  * a status-bar line saying the audio is ready (and how many sources could not
  * be prepared); and one ERROR notification per source that failed.
  *
- * <p>The preparer calls it on worker threads. Each state change is marshalled
+ * <p>The preparer calls it on the sweeping thread, which can be the FX thread,
+ * or on a conversion thread. Each state change is marshalled
  * to the FX thread through the dispatcher, where the counts are read, so a
- * late delivery can only show the current state.</p>
+ * late delivery can only show the current state. The dispatcher coalesces the
+ * changes of one screen refresh into one delivery, so the calling thread also
+ * records that it saw sources pending: a preparation that starts and ends within one
+ * refresh then still posts the ready line, while a change with nothing seen
+ * pending (a discarded job of an older preparation ending late) posts nothing
+ * over whatever the status bar says by then.</p>
  */
 final class PlaybackPreparationStatus implements PlaybackConversionPreparer.Listener {
 
-    /** The preparer's counts, read on the FX thread at delivery. */
+    /**
+     * The preparer's counts: all three read on the FX thread at delivery, and
+     * the pending count also on the notifying thread: the sweeping thread,
+     * which can be the FX thread, or a conversion thread.
+     */
     interface Counts {
         int pendingSources();
 
@@ -36,6 +47,8 @@ final class PlaybackPreparationStatus implements PlaybackConversionPreparer.List
     private final ProjectOperationProgress progress;
     private final Consumer<String> statusBar;
     private final BiConsumer<NotificationLevel, String> notifications;
+
+    private final AtomicBoolean seenPending = new AtomicBoolean();
 
     // FX thread only.
     private ProjectOperationProgress.NamedOperation shown;
@@ -84,6 +97,11 @@ final class PlaybackPreparationStatus implements PlaybackConversionPreparer.List
 
     @Override
     public void stateChanged() {
+        // The preparer notifies after it marks its sources pending and before it hands
+        // them to the pool, so the start of every preparation is seen here.
+        if (counts.pendingSources() > 0) {
+            seenPending.set(true);
+        }
         dispatcher.onFx(this, this::refresh);
     }
 
@@ -95,6 +113,9 @@ final class PlaybackPreparationStatus implements PlaybackConversionPreparer.List
 
     /** FX thread. */
     private void refresh() {
+        // Cleared before the count is read: cleared after, this delivery could take the mark of a
+        // preparation that starts between the two reads and post a ready line while it is pending.
+        boolean preparationSeen = seenPending.getAndSet(false);
         int pending = counts.pendingSources();
         int rateHz = counts.targetRateHz();
         if (pending > 0) {
@@ -112,9 +133,12 @@ final class PlaybackPreparationStatus implements PlaybackConversionPreparer.List
             statusBar.accept(next.name());
             return;
         }
-        if (shown != null) {
+        boolean operationShown = shown != null;
+        if (operationShown) {
             progress.removeOperation(shown);
             shown = null;
+        }
+        if (operationShown || preparationSeen) {
             statusBar.accept(readyText(rateHz, counts.failedSources()));
         }
     }
