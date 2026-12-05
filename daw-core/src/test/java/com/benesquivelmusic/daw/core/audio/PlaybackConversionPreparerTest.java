@@ -51,7 +51,7 @@ class PlaybackConversionPreparerTest {
         @Override
         public void stateChanged() {
             PlaybackConversionPreparer current = preparer.get();
-            if (current != null && current.pendingSources() == 0) {
+            if (current != null && current.state().pendingSources() == 0) {
                 settled.countDown();
             }
         }
@@ -95,7 +95,7 @@ class PlaybackConversionPreparerTest {
                 .hasNumberOfRows(1);
         assertThat(cache.find(clip.getAudioData(), clip.getSourceRateMetadata(), 48_000, QualityTier.MEDIUM)[0])
                 .hasSize(480);
-        assertThat(preparer.failedSources()).isZero();
+        assertThat(preparer.state().failedSources()).isZero();
     }
 
     @Test
@@ -138,8 +138,8 @@ class PlaybackConversionPreparerTest {
         assertThat(recorder.failures.get()).isEqualTo(1);
         assertThat(recorder.failure.get()).isEqualTo("Drums|2|48000|not enough memory");
         assertThat(attempts.get()).as("the next sweep queues no retry").isEqualTo(1);
-        assertThat(preparer.pendingSources()).isZero();
-        assertThat(preparer.failedSources()).isEqualTo(1);
+        assertThat(preparer.state().pendingSources()).isZero();
+        assertThat(preparer.state().failedSources()).isEqualTo(1);
         Reference.reachabilityFence(tracks);
     }
 
@@ -214,13 +214,40 @@ class PlaybackConversionPreparerTest {
         cache.invalidateAll();   // the rate change lands after the sweep read the old rate
 
         preparer.prepare(tracks, 48_000, QualityTier.MEDIUM, plannedAtTheOldRate);
-        assertThat(preparer.pendingSources()).as("the stale sweep queued nothing").isZero();
+        assertThat(preparer.state().pendingSources()).as("the stale sweep queued nothing").isZero();
         preparer.prepare(tracks, 96_000, QualityTier.MEDIUM, cache.generation());
         recorder.await();
 
         assertThat(targets).as("only the new rate was converted").containsExactly(96_000);
         assertThat(cache.find(clip.getAudioData(), clip.getSourceRateMetadata(), 96_000, QualityTier.MEDIUM))
                 .isNotNull();
+    }
+
+    @Test
+    void theFirstSweepAfterTheGenerationMovesTellsTheListenerEvenWhenItQueuesNothing() {
+        SampleRateConversionCache cache = new SampleRateConversionCache();
+        PlaybackConversionPreparer preparer = new PlaybackConversionPreparer(cache,
+                (audio, nativeRateHz, targetRateHz, tier) -> new float[1][480]);
+        List<PlaybackConversionPreparer.State> seen = new CopyOnWriteArrayList<>();
+        preparer.setListener(new PlaybackConversionPreparer.Listener() {
+            @Override
+            public void stateChanged() {
+                seen.add(preparer.state());
+            }
+
+            @Override
+            public void conversionFailed(String firstClipName, int otherClipsSharing, int targetRateHz,
+                                         String reason) {
+            }
+        });
+
+        cache.invalidateAll();
+        preparer.prepare(List.of(), 48_000, QualityTier.MEDIUM, cache.generation());
+
+        assertThat(seen).as("the listener was told").isNotEmpty();
+        PlaybackConversionPreparer.State last = seen.getLast();
+        assertThat(last.generation()).isEqualTo(cache.generation());
+        assertThat(last.pendingSources()).isZero();
     }
 
     @Test
@@ -268,7 +295,7 @@ class PlaybackConversionPreparerTest {
         assertThat(cache.find(clip.getAudioData(), clip.getSourceRateMetadata(), 48_000, QualityTier.MEDIUM))
                 .isNull();
         assertThat(cache.size()).isZero();
-        assertThat(preparer.pendingSources()).as("no buffer is left pending").isZero();
+        assertThat(preparer.state().pendingSources()).as("no buffer is left pending").isZero();
     }
 
     @Test
@@ -300,7 +327,7 @@ class PlaybackConversionPreparerTest {
             preparer.prepare(tracks, 48_000, QualityTier.MEDIUM);
             assertThat(entered.await(30, TimeUnit.SECONDS)).as("a conversion started").isTrue();
             cache.invalidateAll();
-            assertThat(preparer.pendingSources()).isZero();
+            assertThat(preparer.state().pendingSources()).isZero();
         } finally {
             release.countDown();
         }
@@ -317,8 +344,8 @@ class PlaybackConversionPreparerTest {
             assertThat(cache.find(clip.getAudioData(), AT_44K, 48_000, QualityTier.MEDIUM)).isNull();
             assertThat(cache.find(clip.getAudioData(), AT_44K, 96_000, QualityTier.MEDIUM)).isNotNull();
         }
-        assertThat(preparer.pendingSources()).isZero();
-        assertThat(preparer.failedSources()).isZero();
+        assertThat(preparer.state().pendingSources()).isZero();
+        assertThat(preparer.state().failedSources()).isZero();
         assertThat(oldState.failures.get() + newState.failures.get()).as("no failure reported").isZero();
     }
 
@@ -362,7 +389,7 @@ class PlaybackConversionPreparerTest {
             preparer.prepare(tracks, 48_000, QualityTier.MEDIUM);
             assertThat(entered.await(30, TimeUnit.SECONDS)).as("a conversion started").isTrue();
             cache.invalidateAll();
-            assertThat(preparer.pendingSources()).as("no old source is left counted").isZero();
+            assertThat(preparer.state().pendingSources()).as("no old source is left counted").isZero();
         } finally {
             release.countDown();
         }
@@ -380,8 +407,8 @@ class PlaybackConversionPreparerTest {
             assertThat(cache.find(clip.getAudioData(), AT_44K, 48_000, QualityTier.MEDIUM)).isNull();
             assertThat(cache.find(clip.getAudioData(), AT_44K, 96_000, QualityTier.MEDIUM)).isNotNull();
         }
-        assertThat(preparer.pendingSources()).isZero();
-        assertThat(preparer.failedSources()).isZero();
+        assertThat(preparer.state().pendingSources()).isZero();
+        assertThat(preparer.state().failedSources()).isZero();
         assertThat(oldState.failures.get() + newState.failures.get()).as("no failure reported").isZero();
     }
 }

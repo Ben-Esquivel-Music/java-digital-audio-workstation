@@ -40,7 +40,7 @@ import java.util.logging.Logger;
  * cache's {@linkplain SampleRateConversionCache#generation() generation}
  * moves — a rate or quality-tier change, or a project release. The pending
  * and failed sets are tied to that generation: whenever a sweep, a job's end
- * or a count read sees it moved, both are cleared first, so an
+ * or a {@linkplain #state() read of the state} sees it moved, both are cleared first, so an
  * {@link SampleRateConversionCache#invalidateAll()} from anywhere never
  * leaves a buffer stuck as pending or failed. The failed set holds its
  * buffers weakly: a failed source the session no longer holds leaves it once
@@ -64,9 +64,9 @@ public final class PlaybackConversionPreparer {
     public interface Listener {
 
         /**
-         * The count of sources pending or failed changed: read
-         * {@link #pendingSources()}, {@link #failedSources()} and
-         * {@link #targetRateHz()} now.
+         * The count of sources pending or failed changed, or the first sweep
+         * of a new cache generation ran: read
+         * {@link PlaybackConversionPreparer#state()} now.
          */
         void stateChanged();
 
@@ -128,12 +128,13 @@ public final class PlaybackConversionPreparer {
     private final Executor jobs;
 
     private final Object lock = new Object();
-    // Guarded by lock, as is bookkeepingGeneration; keyed by buffer identity
+    // Guarded by lock, as are bookkeepingGeneration and sweptGeneration; keyed by buffer identity
     // (an array's equals and hashCode are its identity). Failed is weak: a
     // failed source the session no longer holds must not stay in memory.
     private final Set<float[][]> pending = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Set<float[][]> failed = Collections.newSetFromMap(new WeakHashMap<>());
     private long bookkeepingGeneration;
+    private long sweptGeneration;
 
     private volatile int targetRateHz;
     private volatile Listener listener;
@@ -160,6 +161,7 @@ public final class PlaybackConversionPreparer {
         this.waitingJobs = Objects.requireNonNull(waitingJobs, "waitingJobs must not be null");
         this.jobs = boundedVirtualThreads(waitingJobs);
         this.bookkeepingGeneration = cache.generation();
+        this.sweptGeneration = bookkeepingGeneration;
     }
 
     /** Runs jobs in the order they were queued, a few at a time; idle threads end after a second. */
@@ -223,6 +225,11 @@ public final class PlaybackConversionPreparer {
                 candidates = List.of();
             } else {
                 this.targetRateHz = targetRateHz;
+                if (sweptGeneration != generation) {
+                    sweptGeneration = generation;
+                    // With both sets empty nothing else tells the listener that the generation moved.
+                    changed = true;
+                }
             }
             for (Candidate candidate : candidates) {
                 float[][] audio = candidate.audio;
@@ -381,36 +388,28 @@ public final class PlaybackConversionPreparer {
     }
 
     /**
-     * Returns how many sources are queued or being converted.
+     * The preparation's state as one read.
      *
-     * @return the count of pending sources
+     * @param generation     the cache {@linkplain SampleRateConversionCache#generation() generation} the counts
+     *                       belong to
+     * @param pendingSources how many sources are queued or being converted
+     * @param failedSources  how many sources failed to convert under this generation and have not been
+     *                       collected since
+     * @param targetRateHz   the playback rate of the last sweep, in Hz, or {@code 0} before the first
      */
-    public int pendingSources() {
-        synchronized (lock) {
-            followGenerationLocked();
-            return pending.size();
-        }
-    }
+    public record State(long generation, int pendingSources, int failedSources, int targetRateHz) { }
 
     /**
-     * Returns how many sources failed to convert since the cache's generation
-     * last moved and have not been collected since.
+     * Returns the preparation's state; any thread. The four values belong to
+     * one cache generation. The rate is the last sweep's, and is the current
+     * generation's once a sweep of that generation has run.
      *
-     * @return the count of failed sources
+     * @return the state
      */
-    public int failedSources() {
+    public State state() {
         synchronized (lock) {
             followGenerationLocked();
-            return failed.size();
+            return new State(bookkeepingGeneration, pending.size(), failed.size(), targetRateHz);
         }
-    }
-
-    /**
-     * Returns the playback rate of the last sweep, or {@code 0} before the first.
-     *
-     * @return the rate, in Hz
-     */
-    public int targetRateHz() {
-        return targetRateHz;
     }
 }

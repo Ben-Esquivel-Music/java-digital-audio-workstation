@@ -2,6 +2,7 @@ package com.benesquivelmusic.daw.app.ui;
 
 import com.benesquivelmusic.daw.app.ui.marshal.FxDispatcher;
 import com.benesquivelmusic.daw.app.ui.status.ProjectOperationProgress;
+import com.benesquivelmusic.daw.core.audio.PlaybackConversionPreparer;
 
 import javafx.application.Platform;
 
@@ -22,22 +23,13 @@ class PlaybackPreparationStatusTest {
 
     /** Counts the test sets, as the preparer's would read at delivery. */
     private static final class FakeCounts implements PlaybackPreparationStatus.Counts {
+        private volatile long generation;
         private volatile int pending;
         private volatile int failed;
 
         @Override
-        public int pendingSources() {
-            return pending;
-        }
-
-        @Override
-        public int failedSources() {
-            return failed;
-        }
-
-        @Override
-        public int targetRateHz() {
-            return 48_000;
+        public PlaybackConversionPreparer.State read() {
+            return new PlaybackConversionPreparer.State(generation, pending, failed, 48_000);
         }
     }
 
@@ -47,7 +39,7 @@ class PlaybackPreparationStatusTest {
     private final AtomicReference<String> statusBar = new AtomicReference<>();
     private final List<String> notifications = new CopyOnWriteArrayList<>();
     private final PlaybackPreparationStatus status = new PlaybackPreparationStatus(counts, dispatcher, progress,
-            statusBar::set, (level, message) -> notifications.add(level + ": " + message));
+            statusBar::set, statusBar::get, (level, message) -> notifications.add(level + ": " + message));
 
     @Test
     void theStripCountsTheSourcesLeftInOneOperation() throws Exception {
@@ -123,6 +115,34 @@ class PlaybackPreparationStatusTest {
     void aStateChangeWithNothingSeenPendingLeavesTheStatusBarAlone() throws Exception {
         runOnFx(() -> statusBar.set("Project saved"));
         counts.failed = 1;
+
+        deliverStateChange();
+
+        assertThat(statusBar.get()).isEqualTo("Project saved");
+    }
+
+    @Test
+    void aPreparationDroppedByAProjectSwitchClearsItsCountAndPostsNoReadyLine() throws Exception {
+        counts.pending = 3;
+        deliverStateChange();
+        assertThat(statusBar.get()).as("premise")
+                .isEqualTo("Preparing audio for playback at 48 kHz: 3 sources left");
+
+        counts.generation = 1;
+        counts.pending = 0;
+        deliverStateChange();
+
+        assertThat(operationNames()).isEmpty();
+        assertThat(statusBar.get()).isEmpty();
+    }
+
+    @Test
+    void aPreparationDroppedBeforeItWasShownLeavesAnotherWritersLineAlone() throws Exception {
+        runOnFx(() -> statusBar.set("Project saved"));
+        counts.pending = 2;
+        status.stateChanged();
+        counts.generation = 1;
+        counts.pending = 0;
 
         deliverStateChange();
 

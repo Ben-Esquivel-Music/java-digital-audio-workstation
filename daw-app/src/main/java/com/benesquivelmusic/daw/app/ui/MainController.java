@@ -1879,7 +1879,7 @@ public final class MainController {
         createSessionStatusStrip();
         audioEngine.setPlaybackPreparationListener(PlaybackPreparationStatus.of(
                 audioEngine.getPlaybackConversionPreparer(), dispatcher(), projectOperationProgress,
-                statusBarLabel::setText, windowNotifications::notify));
+                statusBarLabel::setText, statusBarLabel::getText, windowNotifications::notify));
         createProjectLifecycleController();
         createExitCoordinator();
         createAnimationController();
