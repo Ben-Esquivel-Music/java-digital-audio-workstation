@@ -192,6 +192,7 @@ final class ProjectActionGateScanTest {
 
     private static final List<Allowance> ALLOWANCES = List.of(
             new WholeFile(UI + "ClipFadeHandler.java", new PointerOnlyFile(), POINTER_FILE),
+            new WholeFile(UI + "ClipGainEnvelopeHandler.java", new PointerOnlyFile(), POINTER_FILE),
             new WholeFile(UI + "ClipTrimHandler.java", new PointerOnlyFile(), POINTER_FILE),
             new WholeFile(UI + "SlipToolHandler.java", new PointerOnlyFile(), POINTER_FILE),
             new WholeFile(UI + "CompToolHandler.java", new PointerOnlyFile(), POINTER_FILE),

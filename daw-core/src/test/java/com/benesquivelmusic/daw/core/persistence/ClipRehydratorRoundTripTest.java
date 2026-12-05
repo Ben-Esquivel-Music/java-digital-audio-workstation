@@ -83,7 +83,8 @@ class ClipRehydratorRoundTripTest {
         assertThat(Arrays.deepEquals(clip.getAudioData(), beforeSave))
                 .as("sample-identical to what the import held before the save")
                 .isTrue();
-        assertThat(clip.getSourceRateMetadata()).isNull();
+        assertThat(clip.getSourceRateMetadata()).as("the project rate its frames are at")
+                .isEqualTo(new SourceRateMetadata((int) loaded.getFormat().sampleRate(), beforeSave.length, frames));
         assertThat(peak(render(loaded, frames))).as("the clip renders again").isPositive();
         assertThat(loaded.isDirty()).as("loading is not an edit").isFalse();
         reopened.closeProject().join();

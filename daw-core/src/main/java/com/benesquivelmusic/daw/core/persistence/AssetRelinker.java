@@ -14,7 +14,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.Consumer;
 
 /**
  * Relink: points every clip that holds an asset of the missing-assets
@@ -39,9 +38,9 @@ import java.util.function.Consumer;
  *       refusal saying why it cannot be used. Never touches the project.</li>
  *   <li>{@link #apply} — owner thread: re-points every clip that still
  *       holds the asset, attaches the decoded audio — one array for every
- *       clip of the source, replacing audio a clip already has — invalidates
- *       each re-pointed clip's sample-rate conversions through the caller's
- *       invalidator, and marks the project dirty.</li>
+ *       clip of the source, replacing audio a clip already has — and marks
+ *       the project dirty. The caller prepares the new audio for playback
+ *       once, after the relink is complete.</li>
  * </ol>
  *
  * <p>Relink is an edit but not an undoable one: undoing it would silence
@@ -215,11 +214,10 @@ public final class AssetRelinker {
      * {@link AudioClip#setSourceSegmentPaths}, which keeps the head
      * invariant), attaches the decoded audio — the same array to every clip
      * of one source (of one bed or object of an ADM file), replacing audio it
-     * already holds, the metadata of a take first — and then calls
-     * {@code invalidator} with the clip's id, so a sample-rate conversion
-     * cached for its old audio is dropped (the application passes the
-     * engine's {@code SampleRateConversionCache::invalidateForClip}). Marks
-     * the project dirty when it re-pointed a clip. Owner thread.
+     * already holds, the metadata first. Marks the project dirty when it
+     * re-pointed a clip. The caller prepares the new audio for playback
+     * once, after the relink is complete ({@link Applied#relinked()} lists
+     * the re-pointed clips). Owner thread.
      *
      * <p>An ADM clip whose name selects no bed or object of the located file
      * is re-pointed with no audio and is counted in an
@@ -229,13 +227,11 @@ public final class AssetRelinker {
      * clip (story 334, studio ruling E16) — and the row is made even when
      * every such clip is on a take lane.</p>
      *
-     * @param candidate   a candidate {@link #prepare} returned
-     * @param invalidator called once with the id of each re-pointed clip
+     * @param candidate a candidate {@link #prepare} returned
      * @return the re-pointed clips, in project order, and the rows to add to the report
      */
-    public static Applied apply(RelinkPreparation.Candidate candidate, Consumer<String> invalidator) {
+    public static Applied apply(RelinkPreparation.Candidate candidate) {
         Objects.requireNonNull(candidate, "candidate must not be null");
-        Objects.requireNonNull(invalidator, "invalidator must not be null");
         Request request = candidate.request();
         AssetReference replacement = candidate.replacement();
         DecodedAudio decoded = candidate.audio();
@@ -264,8 +260,6 @@ public final class AssetRelinker {
                         silent.add(holder);
                     }
                 }
-                // After the new audio is published: a conversion of the old one is dropped for good.
-                invalidator.accept(clip.getId());
                 relinked.add(clip);
             }
         }

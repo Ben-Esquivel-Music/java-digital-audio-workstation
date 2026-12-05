@@ -15,15 +15,17 @@ import com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Integration tests for story 126's just-in-time sample-rate conversion
- * at the bus boundary: {@link RenderPipeline} consults the
- * {@link SampleRateConversionCache} when a clip's
- * {@link SourceRateMetadata} reports a native rate that differs from
- * the session rate.
+ * Story 126's sample-rate conversion at the bus boundary: {@link RenderPipeline}
+ * plays the conversion stored ahead in the {@link SampleRateConversionCache}
+ * when a clip's {@link SourceRateMetadata} reports a native rate unlike the
+ * session rate, is silent for that clip while the conversion is not stored,
+ * and never converts on the render thread.
  */
 class RenderPipelineSampleRateConversionTest {
 
@@ -69,6 +71,14 @@ class RenderPipelineSampleRateConversionTest {
         return out;
     }
 
+    private static AudioClip clipAt44k(String name) {
+        int nativeRate = 44_100;
+        AudioClip clip = new AudioClip(name, 0.0, 1.0, null);
+        clip.setSourceRateMetadata(new SourceRateMetadata(nativeRate, 1, nativeRate));
+        clip.setAudioData(new float[][]{ makeSine(nativeRate, 440.0, nativeRate) });
+        return clip;
+    }
+
     @Test
     void clipNativeRateMatchingSessionRateProducesNoPitchShift() {
         int sessionRate = 48_000;
@@ -91,24 +101,18 @@ class RenderPipelineSampleRateConversionTest {
     }
 
     @Test
-    void clip44kInto48kSessionIsResampledViaCache() {
+    void aClipConvertedAheadPlaysAtItsOwnPitch() {
         int sessionRate = 48_000;
         int nativeRate = 44_100;
-        int nativeFrames = nativeRate;  // 1 second at native rate
-        // The session occupies 1 second; at TEMPO=60bpm that's 1 beat.
-        float[] sine44k = makeSine(nativeFrames, 440.0, nativeRate);
-
-        AudioClip clip = new AudioClip("clip-44k", 0.0, 1.0, null);
-        clip.setAudioData(new float[][]{ sine44k });
-        clip.setSourceRateMetadata(new SourceRateMetadata(nativeRate, 1, nativeFrames));
-
+        AudioClip clip = clipAt44k("clip-44k");
+        float[] sine44k = clip.getAudioData()[0];
         SampleRateConversionCache cache = new SampleRateConversionCache();
-        // Render exactly one beat worth of session-rate audio.
-        int totalFrames = sessionRate;
-        float[][] out = runPipeline(sessionRate, clip, cache, totalFrames);
+        float[][] converted = SampleRateConverter.of(QualityTier.MEDIUM)
+                .process(clip.getAudioData(), nativeRate, sessionRate);
+        assertThat(cache.store(clip.getAudioData(), nativeRate, sessionRate, QualityTier.MEDIUM, converted,
+                cache.generation())).isTrue();
 
-        // Cache materialized exactly one converted buffer.
-        assertThat(cache.size()).isEqualTo(1);
+        float[][] out = runPipeline(sessionRate, clip, cache, sessionRate);
 
         // The rendered output, resampled back to 44.1kHz with the same
         // tier, should match the original within the documented MEDIUM
@@ -118,7 +122,7 @@ class RenderPipelineSampleRateConversionTest {
 
         // Skip the filter-warmup transient at both ends and compare RMS.
         int skip = 1_000;
-        int compareFrames = Math.min(nativeFrames, roundTrip.length) - 2 * skip;
+        int compareFrames = Math.min(nativeRate, roundTrip.length) - 2 * skip;
         double sumSq = 0.0;
         double sumOrigSq = 0.0;
         for (int i = 0; i < compareFrames; i++) {
@@ -130,30 +134,71 @@ class RenderPipelineSampleRateConversionTest {
         }
         double rmsError = Math.sqrt(sumSq / compareFrames);
         double rmsSignal = Math.sqrt(sumOrigSq / compareFrames);
-        // Pitch is preserved when the round-trip RMS is within the
-        // tier's tolerance — an actual pitch shift would produce an
-        // RMS error close to the signal RMS (≈ 0.7).
+        // An actual pitch shift would produce an RMS error close to the signal RMS (≈ 0.7).
         assertThat(rmsError / rmsSignal).isLessThan(0.25);
     }
 
     @Test
-    void cacheIsInvalidatedWhenSessionRateChanges() {
-        int frames = 44_100;
-        AudioClip clip = new AudioClip("clip-rate-change", 0.0, 1.0, null);
-        clip.setAudioData(new float[][]{ makeSine(frames, 440.0, 44_100) });
-        clip.setSourceRateMetadata(new SourceRateMetadata(44_100, 1, frames));
+    void aClipWhoseConversionIsNotReadyIsSilentAndTheRenderStoresNothing() {
+        SampleRateConversionCache cache = new SampleRateConversionCache();
 
+        float[][] out = runPipeline(48_000, clipAt44k("clip-unready"), cache, 4_800);
+
+        for (float sample : out[0]) {
+            assertThat(sample).isZero();
+        }
+        assertThat(cache.size()).as("the render thread converts nothing").isZero();
+    }
+
+    @Test
+    void cacheIsInvalidatedWhenSessionRateChanges() {
+        AudioClip clip = clipAt44k("clip-rate-change");
         AudioEngine engine = new AudioEngine(format(48_000));
         SampleRateConversionCache cache = engine.getSampleRateConversionCache();
-
-        // Force a cache entry by resolving a clip via the pipeline
-        // through the cache directly (the pipeline uses the same key).
-        cache.get(clip.getId(), clip.getSourceRateMetadata(), 48_000,
-                QualityTier.MEDIUM, clip::getAudioData);
+        cache.store(clip.getAudioData(), 44_100, 48_000, QualityTier.MEDIUM, new float[1][48_000],
+                cache.generation());
         assertThat(cache.size()).isEqualTo(1);
 
         // Changing the session rate must drop every cached conversion.
         engine.setFormat(format(44_100));
         assertThat(cache.size()).isZero();
+    }
+
+    @Test
+    void anEngineConvertsItsClipsAheadAndAgainAtAChangedTier() throws InterruptedException {
+        AudioClip clip = clipAt44k("clip-engine");
+        Track track = new Track("T", TrackType.AUDIO);
+        track.addClip(clip);
+        AudioEngine engine = new AudioEngine(format(48_000));
+        engine.setTracks(List.of(track));
+        SampleRateConversionCache cache = engine.getSampleRateConversionCache();
+        CountDownLatch medium = new CountDownLatch(1);
+        CountDownLatch high = new CountDownLatch(1);
+        engine.setPlaybackPreparationListener(new PlaybackConversionPreparer.Listener() {
+            @Override
+            public void stateChanged() {
+                if (cache.find(clip.getAudioData(), clip.getSourceRateMetadata(), 48_000, QualityTier.MEDIUM) != null) {
+                    medium.countDown();
+                }
+                if (cache.find(clip.getAudioData(), clip.getSourceRateMetadata(), 48_000, QualityTier.HIGH) != null) {
+                    high.countDown();
+                }
+            }
+
+            @Override
+            public void conversionFailed(String firstClipName, int otherClipsSharing, int targetRateHz,
+                                         String reason) {
+            }
+        });
+
+        engine.preparePlaybackConversions();
+        assertThat(medium.await(30, TimeUnit.SECONDS)).as("converted at the engine's tier").isTrue();
+        assertThat(cache.find(clip.getAudioData(), clip.getSourceRateMetadata(), 48_000, QualityTier.MEDIUM)[0])
+                .hasSize(48_000);
+
+        engine.setSrcQualityTier(QualityTier.HIGH);
+        assertThat(cache.find(clip.getAudioData(), clip.getSourceRateMetadata(), 48_000, QualityTier.MEDIUM))
+                .as("the old tier's conversion is dropped").isNull();
+        assertThat(high.await(30, TimeUnit.SECONDS)).as("converted again at the new tier").isTrue();
     }
 }

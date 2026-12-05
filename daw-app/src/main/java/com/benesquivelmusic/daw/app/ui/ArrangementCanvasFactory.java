@@ -1,5 +1,6 @@
 package com.benesquivelmusic.daw.app.ui;
 
+import com.benesquivelmusic.daw.app.ui.peaks.PeakCache;
 import com.benesquivelmusic.daw.core.project.DawProject;
 import com.benesquivelmusic.daw.core.undo.UndoManager;
 import com.benesquivelmusic.daw.sdk.edit.RippleMode;
@@ -38,6 +39,12 @@ final class ArrangementCanvasFactory {
          *         5711460812)
          */
         boolean projectActionsAllowed();
+
+        /**
+         * @return the rate playback runs at: the engine's live format rate
+         *         where an engine exists, else the project rate
+         */
+        double playbackRateHz();
     }
 
     record Result(ArrangementCanvas canvas, TimelineRuler ruler, ClipInteractionController clipInteraction) {}
@@ -45,8 +52,12 @@ final class ArrangementCanvasFactory {
     private ArrangementCanvasFactory() {}
 
     static Result create(StackPane arrangementContentPane, Host host,
-                         Consumer<Double> seekConsumer, ArrangementNavigator navigator) {
-        ArrangementCanvas canvas = new ArrangementCanvas(navigator);
+                         Consumer<Double> seekConsumer, ArrangementNavigator navigator, PeakCache peaks) {
+        ArrangementCanvas canvas = new ArrangementCanvas(navigator, peaks);
+        // Read at every paint (342-R1): waveform windows, envelopes and the SRC badge
+        // follow a tempo change and an Audio Settings rate change, and the project swap.
+        // Lambdas, not method references, so the wiring proof can read both calls in the bytecode.
+        canvas.setTimebase(() -> host.playbackRateHz(), () -> host.project().getTransport().getTempo());
         arrangementContentPane.getChildren().addFirst(canvas);
         canvas.setMinSize(0, 0);
 
@@ -84,10 +95,11 @@ final class ArrangementCanvasFactory {
                         host::updateStatusBar,
                         host::rippleMode,
                         host::showNotification,
-                        () -> host.project().getTransport().getTempo(),
+                        canvas::tempoBpm,
                         host::onTimeStretchClip,
                         host::onPitchShiftClip,
                         host::projectActionsAllowed,
+                        canvas::playbackRateHz,
                         // Read live: the project is swapped on Open / New.
                         () -> host.project().markDirty()));
         clipInteraction.install();

@@ -483,7 +483,7 @@ class SupersededCompOutputTest {
             case SPLIT -> undo.execute(new SplitClipAction(track, comp, 4.0));
             case GLUE -> {
                 undo.execute(new SplitClipAction(track, comp, 4.0));
-                undo.execute(new GlueClipsAction(track, comp, track.getClips().getLast()));
+                undo.execute(new GlueClipsAction(track, comp, track.getClips().getLast(), 48_000.0, 120.0));
             }
         }
         if (edit.movesToTheOtherTrack()) {

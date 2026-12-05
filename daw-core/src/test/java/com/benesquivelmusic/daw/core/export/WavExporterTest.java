@@ -349,6 +349,32 @@ class WavExporterTest {
                 .hasMessageContaining("channel");
     }
 
+    @Test
+    void aNullFirstChannelIsRefusedAndTheExistingFileKeepsItsBytes() throws IOException {
+        Path existing = tempDir.resolve("existing.wav");
+        WavExporter.write(generateStereoSine(44100, 0.1, 440.0), 44100, 16,
+                DitherType.NONE, AudioMetadata.EMPTY, existing);
+        byte[] before = Files.readAllBytes(existing);
+
+        assertThatThrownBy(() -> WavExporter.write(new float[][]{null, new float[100]}, 44100, 16,
+                DitherType.NONE, AudioMetadata.EMPTY, existing))
+                .isInstanceOf(NullPointerException.class);
+        assertThat(Files.readAllBytes(existing)).isEqualTo(before);
+    }
+
+    @Test
+    void aChannelLongerThanTheFirstIsRefusedAndTheExistingFileKeepsItsBytes() throws IOException {
+        Path existing = tempDir.resolve("existing.wav");
+        WavExporter.write(generateStereoSine(44100, 0.1, 440.0), 44100, 16,
+                DitherType.NONE, AudioMetadata.EMPTY, existing);
+        byte[] before = Files.readAllBytes(existing);
+
+        assertThatThrownBy(() -> WavExporter.write(new float[][]{new float[100], new float[101]}, 44100, 16,
+                DitherType.NONE, AudioMetadata.EMPTY, existing))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(Files.readAllBytes(existing)).isEqualTo(before);
+    }
+
     private static float[][] generateStereoSine(int sampleRate, double duration, double freq) {
         int numSamples = (int) (sampleRate * duration);
         float[][] audio = new float[2][numSamples];

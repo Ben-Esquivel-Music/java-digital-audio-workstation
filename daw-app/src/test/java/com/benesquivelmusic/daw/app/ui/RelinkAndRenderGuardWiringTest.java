@@ -13,15 +13,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Story 329 — the production wiring of relink, the relink menu action and
  * the render guard, which no headless test reaches ({@code MainController}
  * is never FXML-loaded in tests, and the track-strip export opens a real
- * file chooser): the engine's sample-rate conversion cache is the relink's
- * invalidator; the menu follows the owner's changes and its supplier is the
- * lifecycle controller's; both the menu and the keyboard route
+ * file chooser): the menu follows the owner's changes and its supplier is
+ * the lifecycle controller's; both the menu and the keyboard route
  * "Relink Missing Assets…" to the lifecycle controller; the freeze and
  * "Export as WAV" entry points consult the guard before they render — the
  * export before it asks for a file — each in its own words; and behind the
  * test seams the defaults are the real choosers, the one confirmation
  * dialog, the core's rehydrator and the relink's virtual threads. A cut
- * default — an unwired invalidator, a no-op host method, a guard check after
+ * default — a no-op host method, a guard check after
  * the chooser, a chooser that ignores its directory — fails here, while
  * the behavioural tests ({@code RelinkMissingAssetTest},
  * {@code RenderReadinessGuardTest}, {@code DawMenuBarControllerTest}) pin
@@ -30,13 +29,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 class RelinkAndRenderGuardWiringTest {
 
     @Test
-    void mainControllerWiresTheInvalidatorTheMenuTheKeyboardAndTheRenderGuards() throws IOException {
+    void mainControllerWiresTheMenuTheKeyboardAndTheRenderGuards() throws IOException {
         String code = code("MainController.java");
 
         assertThat(methodBody(code, "privatevoidcreateProjectLifecycleController()"))
-                .as("the engine's SRC cache drops a relinked clip's conversions")
-                .contains("projectLifecycleController.setClipConversionInvalidator("
-                        + "audioEngine.getSampleRateConversionCache()::invalidateForClip);")
                 .as("the menu re-syncs when the open's audio changes")
                 .contains("projectLifecycleController.openProjectAudio().addChangeListener(this::syncMenuStateIfPresent);");
         assertThat(methodBody(code, "privatevoidcreateMenuBar()"))

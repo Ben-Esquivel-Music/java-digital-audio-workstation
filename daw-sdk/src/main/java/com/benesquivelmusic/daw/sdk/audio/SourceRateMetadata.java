@@ -1,5 +1,6 @@
 package com.benesquivelmusic.daw.sdk.audio;
 
+import java.math.BigDecimal;
 import java.util.Objects;
 
 /**
@@ -9,10 +10,10 @@ import java.util.Objects;
  * <p>The audio engine historically assumed every source was already at
  * the session rate and relied on the importer to convert on import —
  * which loses quality when the user later changes the session rate.
- * Storing the source's native rate on the clip lets the render pipeline
- * perform just-in-time SRC via {@link SampleRateConverter} every time
- * the clip is rendered, so the same project can be played back correctly
- * at any session rate.</p>
+ * Storing the source's native rate on the clip lets the engine convert
+ * the source to the playback rate via {@link SampleRateConverter} ahead of
+ * playback, off the audio thread, so the same project can be played back
+ * correctly at any session rate.</p>
  *
  * <p>Projects saved by older versions of the DAW do not carry this
  * metadata; the engine must treat a {@code null} value as "native rate
@@ -68,8 +69,8 @@ public record SourceRateMetadata(int nativeRateHz, int channels, long framesPerC
 
     /**
      * Returns {@code true} if the native rate differs from the given
-     * session rate — the condition under which a just-in-time SRC is
-     * required.
+     * session rate — the condition under which the source is converted
+     * ahead of playback.
      *
      * @param sessionRateHz the active session sample rate in Hz
      * @return whether SRC is needed
@@ -107,10 +108,6 @@ public record SourceRateMetadata(int nativeRateHz, int channels, long framesPerC
     }
 
     private static String formatKhz(int hz) {
-        double khz = hz / 1000.0;
-        // Strip trailing .0 for whole-number kHz values (44.1 stays, 48 shows as "48").
-        return (khz == Math.floor(khz))
-                ? Integer.toString((int) khz)
-                : String.format(java.util.Locale.ROOT, "%.1f", khz);
+        return BigDecimal.valueOf(hz).movePointLeft(3).stripTrailingZeros().toPlainString();
     }
 }

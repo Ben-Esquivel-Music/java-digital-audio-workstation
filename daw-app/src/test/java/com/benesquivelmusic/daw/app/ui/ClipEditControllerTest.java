@@ -77,6 +77,31 @@ class ClipEditControllerTest {
     }
 
     @Test
+    void aKeyboardSlipOfAClipWithAttachedAudioStopsAtTheSourceEnd() {
+        DawProject project = new DawProject("Test", AudioFormat.CD_QUALITY);
+        project.getTransport().setTempo(120.0);
+        Track track = new Track("Track 1", TrackType.AUDIO);
+        project.addTrack(track);
+
+        AudioClip clip = new AudioClip("Loop", 0.0, 4.0, null);
+        clip.setSourceOffsetBeats(3.5);
+        clip.setAudioData(new float[][] { new float[8 * 22_050] });   // 8 beats at 44.1 kHz and 120 BPM
+        track.addClip(clip);
+
+        UndoManager undoManager = new UndoManager();
+        SelectionModel selectionModel = new SelectionModel();
+        selectionModel.selectClip(track, clip);
+
+        TestHost host = new TestHost(project, undoManager, selectionModel);
+        ClipEditController controller = new ClipEditController(host.deps());
+
+        // One grid step left asks for offset 4.5; the window ends with the source at 4.0.
+        controller.onSlipLeftByGrid();
+
+        assertThat(clip.getSourceOffsetBeats()).isCloseTo(4.0, within(1e-9));
+    }
+
+    @Test
     void onSlipLeftByGridShouldIncreaseAudioSourceOffset() {
         DawProject project = new DawProject("Test", AudioFormat.CD_QUALITY);
         Track track = new Track("Track 1", TrackType.AUDIO);
@@ -459,8 +484,9 @@ class ClipEditControllerTest {
         Track track = new Track("Track 1", TrackType.AUDIO);
         project.addTrack(track);
         AudioClip clip = new AudioClip("clip", 0.0, 4.0, null);
+        // The whole source is 10 s; the clip plays 4 beats of it.
         com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata srm =
-                new com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata(96_000, 2, 192_000L);
+                new com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata(96_000, 2, 960_000L);
         clip.setSourceRateMetadata(srm);
         track.addClip(clip);
 
@@ -470,11 +496,16 @@ class ClipEditControllerTest {
 
         TestHost host = new TestHost(project, undoManager, selectionModel);
         ClipEditController controller = new ClipEditController(host.deps());
+        double[] seededSeconds = new double[1];
 
-        controller.onTimeStretchSelected(_ -> java.util.Optional.of(
-                new TimeStretchClipDialog.Result(1.5,
-                        com.benesquivelmusic.daw.core.audio.StretchQuality.MEDIUM)));
+        controller.onTimeStretchSelected(sourceSeconds -> {
+            seededSeconds[0] = sourceSeconds;
+            return java.util.Optional.of(new TimeStretchClipDialog.Result(1.5,
+                    com.benesquivelmusic.daw.core.audio.StretchQuality.MEDIUM));
+        });
 
+        assertThat(seededSeconds[0]).as("the dialog is seeded with the clip's own length")
+                .isCloseTo(4.0 * 60.0 / project.getTransport().getTempo(), within(1e-9));
         assertThat(clip.getSourceRateMetadata()).isSameAs(srm);
         assertThat(clip.getSourceRateMetadata().nativeRateHz()).isEqualTo(96_000);
     }
@@ -659,7 +690,8 @@ class ClipEditControllerTest {
                     project::getRippleMode,
                     () -> 1.0,
                     () -> undoManager.undo(),
-                    () -> true);
+                    () -> true,
+                    () -> project.getFormat().sampleRate());
         }
     }
 }

@@ -62,10 +62,36 @@ public final class WavExporter {
     public static void write(float[][] audioData, int sampleRate, int bitDepth,
                       DitherType ditherType, AudioMetadata metadata,
                       Path outputPath) throws IOException {
+        Objects.requireNonNull(outputPath, "outputPath must not be null");
+        validate(audioData, sampleRate, bitDepth, ditherType);
+        try (OutputStream out = Files.newOutputStream(outputPath)) {
+            writeValidated(audioData, sampleRate, bitDepth, ditherType, metadata, out);
+        }
+    }
 
+    /**
+     * Writes audio data as a WAV file to a stream: the same bytes the
+     * {@link Path} overload writes. The stream is not closed.
+     *
+     * @param audioData       audio samples as {@code [channel][sample]} in [-1.0, 1.0]
+     * @param sampleRate      the sample rate in Hz
+     * @param bitDepth        the target bit depth (8, 16, 24, or 32)
+     * @param ditherType      the dithering algorithm for bit-depth reduction
+     * @param metadata        metadata to embed (currently stored as LIST INFO chunk)
+     * @param out             the stream to write to
+     * @throws IOException if an I/O error occurs
+     */
+    public static void write(float[][] audioData, int sampleRate, int bitDepth,
+                             DitherType ditherType, AudioMetadata metadata,
+                             OutputStream out) throws IOException {
+        Objects.requireNonNull(out, "out must not be null");
+        validate(audioData, sampleRate, bitDepth, ditherType);
+        writeValidated(audioData, sampleRate, bitDepth, ditherType, metadata, out);
+    }
+
+    private static void validate(float[][] audioData, int sampleRate, int bitDepth, DitherType ditherType) {
         Objects.requireNonNull(audioData, "audioData must not be null");
         Objects.requireNonNull(ditherType, "ditherType must not be null");
-        Objects.requireNonNull(outputPath, "outputPath must not be null");
         if (audioData.length == 0) {
             throw new IllegalArgumentException("audioData must have at least one channel");
         }
@@ -75,7 +101,22 @@ public final class WavExporter {
         if (bitDepth != 8 && bitDepth != 16 && bitDepth != 24 && bitDepth != 32) {
             throw new IllegalArgumentException("bitDepth must be 8, 16, 24, or 32: " + bitDepth);
         }
+        // A WAV frame holds one sample per channel: padding a short channel would write silence the
+        // source never had, and dropping a long channel's extra frames would lose audio.
+        int frames = Objects.requireNonNull(audioData[0], "audioData channel 0 must not be null").length;
+        for (int channel = 1; channel < audioData.length; channel++) {
+            float[] samples = Objects.requireNonNull(audioData[channel],
+                    "audioData channel " + channel + " must not be null");
+            if (samples.length != frames) {
+                throw new IllegalArgumentException("audioData channel " + channel + " has " + samples.length
+                        + " frames but channel 0 has " + frames);
+            }
+        }
+    }
 
+    private static void writeValidated(float[][] audioData, int sampleRate, int bitDepth,
+                                       DitherType ditherType, AudioMetadata metadata,
+                                       OutputStream out) throws IOException {
         int channels = audioData.length;
         int numSamples = (channels > 0) ? audioData[0].length : 0;
         int bytesPerSample = bitDepth / 8;
@@ -89,37 +130,35 @@ public final class WavExporter {
         // RIFF header(12) + fmt chunk(24) + data chunk header(8) + data + optional LIST
         int riffSize = 4 + 24 + 8 + dataSize + listInfoChunk.length;
 
-        try (OutputStream out = Files.newOutputStream(outputPath)) {
-            ByteBuffer header = ByteBuffer.allocate(12 + 24 + 8).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer header = ByteBuffer.allocate(12 + 24 + 8).order(ByteOrder.LITTLE_ENDIAN);
 
-            // RIFF header
-            header.put("RIFF".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
-            header.putInt(riffSize);
-            header.put("WAVE".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        // RIFF header
+        header.put("RIFF".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        header.putInt(riffSize);
+        header.put("WAVE".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
 
-            // fmt sub-chunk
-            header.put("fmt ".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
-            header.putInt(16); // sub-chunk size
-            header.putShort(formatCode);
-            header.putShort((short) channels);
-            header.putInt(sampleRate);
-            header.putInt(sampleRate * channels * bytesPerSample); // byte rate
-            header.putShort((short) (channels * bytesPerSample));  // block align
-            header.putShort((short) bitDepth);
+        // fmt sub-chunk
+        header.put("fmt ".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        header.putInt(16); // sub-chunk size
+        header.putShort(formatCode);
+        header.putShort((short) channels);
+        header.putInt(sampleRate);
+        header.putInt(sampleRate * channels * bytesPerSample); // byte rate
+        header.putShort((short) (channels * bytesPerSample));  // block align
+        header.putShort((short) bitDepth);
 
-            // data sub-chunk header
-            header.put("data".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
-            header.putInt(dataSize);
+        // data sub-chunk header
+        header.put("data".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        header.putInt(dataSize);
 
-            out.write(header.array());
+        out.write(header.array());
 
-            // Write interleaved sample data
-            writeSamples(out, audioData, numSamples, channels, bitDepth, isFloat, ditherType);
+        // Write interleaved sample data
+        writeSamples(out, audioData, numSamples, channels, bitDepth, isFloat, ditherType);
 
-            // Write LIST INFO chunk if present
-            if (listInfoChunk.length > 0) {
-                out.write(listInfoChunk);
-            }
+        // Write LIST INFO chunk if present
+        if (listInfoChunk.length > 0) {
+            out.write(listInfoChunk);
         }
     }
 

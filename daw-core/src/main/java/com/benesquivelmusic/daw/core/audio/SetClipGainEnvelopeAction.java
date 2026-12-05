@@ -18,6 +18,7 @@ public final class SetClipGainEnvelopeAction implements UndoableAction {
 
     private final AudioClip clip;
     private final ClipGainEnvelope newEnvelope;
+    private final String description;
 
     // Snapshot for undo
     private ClipGainEnvelope originalEnvelope;
@@ -31,13 +32,27 @@ public final class SetClipGainEnvelopeAction implements UndoableAction {
      *                    (reverting to the scalar {@code clipGain})
      */
     public SetClipGainEnvelopeAction(AudioClip clip, ClipGainEnvelope newEnvelope) {
+        this(clip, newEnvelope, "Set Clip Gain Envelope");
+    }
+
+    /**
+     * Creates a new set-clip-gain-envelope action that the history names
+     * after the gesture that made it.
+     *
+     * @param clip        the clip to modify
+     * @param newEnvelope the new envelope, or {@code null} to clear it
+     *                    (reverting to the scalar {@code clipGain})
+     * @param description the history's name for the change
+     */
+    public SetClipGainEnvelopeAction(AudioClip clip, ClipGainEnvelope newEnvelope, String description) {
         this.clip = Objects.requireNonNull(clip, "clip must not be null");
         this.newEnvelope = newEnvelope;
+        this.description = Objects.requireNonNull(description, "description must not be null");
     }
 
     @Override
     public String description() {
-        return "Set Clip Gain Envelope";
+        return description;
     }
 
     @Override

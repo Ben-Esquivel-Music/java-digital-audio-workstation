@@ -21,7 +21,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -44,9 +43,9 @@ import java.util.logging.Logger;
  * file without ADM metadata, a file shorter than its clips — is applied
  * only after one confirmation that names it (decisions D25, D27, D30);
  * otherwise it is applied ({@link AssetRelinker#apply}, which re-points every
- * clip holding the asset, attaches the decoded audio, invalidates each clip's
- * sample-rate conversions through the engine's cache, and marks the project
- * dirty), the arrangement is repainted once and the row leaves the report.
+ * clip holding the asset, attaches the decoded audio and marks the project
+ * dirty), the new audio is prepared for playback once, the arrangement is
+ * repainted once and the row leaves the report.
  * Relink is not an undo-stack entry.</p>
  *
  * <p><strong>Locate folder.</strong> One walk of the chosen folder looks for
@@ -180,7 +179,7 @@ final class AssetRelinkFlow {
     private Confirmation confirmation;
     private ThreadFactory workers = Thread.ofVirtual().name("daw-relink-", 0).factory();
     private final AssetRelinker relinker = new AssetRelinker();
-    private Consumer<String> invalidator = _ -> { };
+    private Runnable relinkedAudioPreparer = () -> { };
     private Session session;
     private long lastJob;
 
@@ -467,13 +466,13 @@ final class AssetRelinkFlow {
     }
 
     /**
-     * Sets what drops a re-pointed clip's cached sample-rate conversions:
-     * the engine's {@code SampleRateConversionCache::invalidateForClip}.
+     * Sets what prepares relinked audio for playback: run on the FX thread
+     * once per landing that relinked something, just before its repaint.
      *
-     * @param invalidator called with the id of each re-pointed clip
+     * @param preparer prepares every clip's new audio for playback
      */
-    void setInvalidator(Consumer<String> invalidator) {
-        this.invalidator = Objects.requireNonNull(invalidator, "invalidator must not be null");
+    void setRelinkedAudioPreparer(Runnable preparer) {
+        this.relinkedAudioPreparer = Objects.requireNonNull(preparer, "preparer must not be null");
     }
 
     // ── the FX side of a job ─────────────────────────────────────────────────
@@ -503,7 +502,7 @@ final class AssetRelinkFlow {
                     confirmThenApply(owner, job, candidate);
                 } else {
                     apply(owner, candidate);
-                    repaint.run();
+                    prepareRelinkedAudioAndRepaint();
                 }
             }
         }
@@ -576,7 +575,7 @@ final class AssetRelinkFlow {
         }
         refresh(owner);
         if (applied > 0) {
-            repaint.run();
+            prepareRelinkedAudioAndRepaint();
             notificationBar.show(NotificationLevel.INFO,
                     ProjectAudioText.count("missingAssets.folder.relinked", applied, folder.toString()));
         }
@@ -626,7 +625,7 @@ final class AssetRelinkFlow {
                 return;
             }
             apply(owner, candidate);
-            repaint.run();
+            prepareRelinkedAudioAndRepaint();
         });
     }
 
@@ -669,12 +668,17 @@ final class AssetRelinkFlow {
 
     /** Applies a candidate: every holder re-pointed, the audio attached, the row gone. */
     private void apply(Session owner, RelinkPreparation.Candidate candidate) {
-        AssetRelinker.Applied applied = AssetRelinker.apply(candidate, invalidator);
+        AssetRelinker.Applied applied = AssetRelinker.apply(candidate);
         owner.statuses.remove(candidate.asset());
         audio.editReport(owner.generation,
                 report -> report.without(candidate.asset()).withAll(applied.rows()));
         LOG.info(() -> "Relinked " + candidate.asset().references() + " to "
                 + candidate.replacement().references() + " (" + applied.relinked().size() + " clip(s))");
+    }
+
+    private void prepareRelinkedAudioAndRepaint() {
+        relinkedAudioPreparer.run();
+        repaint.run();
     }
 
     // ── the worker side of a job ─────────────────────────────────────────────

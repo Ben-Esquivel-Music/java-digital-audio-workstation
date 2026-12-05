@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.benesquivelmusic.daw.app.ui.OpenProjectFixture.onFx;
 import static com.benesquivelmusic.daw.app.ui.OpenProjectFixture.runOnFx;
@@ -44,6 +45,7 @@ class LocateFolderRelinkTest {
     private final HeldRelinkWorkers workers = HeldRelinkWorkers.held();
     private final List<MissingAssetsDialog> dialogs = new CopyOnWriteArrayList<>();
     private final List<Optional<Path>> chooserDirectories = new CopyOnWriteArrayList<>();
+    private final AtomicInteger preparations = new AtomicInteger();
     private Path moved;
 
     @BeforeEach
@@ -65,6 +67,7 @@ class LocateFolderRelinkTest {
                 return Optional.of(moved);
             });
             relink.setConfirmation(_ -> false);
+            lifecycle.setRelinkedAudioPreparer(preparations::incrementAndGet);
         });
     }
 
@@ -108,6 +111,7 @@ class LocateFolderRelinkTest {
         assertThat(clips.get(2).getAudioData()).as("tied: nothing guessed").isNull();
         assertThat(onFx(() -> fixture.project.get().isDirty())).isTrue();
         assertThat(fixture.repaints.get()).as("one repaint for the search").isEqualTo(repaintsAtOpen + 1);
+        assertThat(preparations).as("two sources relinked, prepared for playback once").hasValue(1);
         assertThat(fixture.notifications().getLast()).as("the search says what it relinked, and from where")
                 .satisfies(entry -> {
                     assertThat(entry.level()).isEqualTo(NotificationLevel.INFO);

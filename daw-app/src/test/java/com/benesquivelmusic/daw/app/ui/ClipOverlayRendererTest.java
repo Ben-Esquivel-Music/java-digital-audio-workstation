@@ -37,7 +37,8 @@ class ClipOverlayRendererTest {
             AudioClip clip = new AudioClip("Clip", 0.0, 4.0, null);
             clip.setAudioData(new float[][]{new float[1024]});
             ClipOverlayRenderer.drawAudioClip(gc, clip, Color.BLUE,
-                    10, 80, PIXELS_PER_BEAT, 0.0, 400, 200, null);
+                    10, 80, PIXELS_PER_BEAT, 0.0, 400, 200, null,
+                    ClipAudioPaint.NONE, ClipAudioState.unmanaged(clip));
         });
     }
 
@@ -51,7 +52,8 @@ class ClipOverlayRendererTest {
             clip.setFadeOutBeats(2.0);
             clip.setFadeOutCurveType(FadeCurveType.S_CURVE);
             ClipOverlayRenderer.drawAudioClip(gc, clip, Color.RED,
-                    10, 80, PIXELS_PER_BEAT, 0.0, 400, 200, null);
+                    10, 80, PIXELS_PER_BEAT, 0.0, 400, 200, null,
+                    ClipAudioPaint.NONE, ClipAudioState.unmanaged(clip));
         });
     }
 
@@ -64,7 +66,8 @@ class ClipOverlayRendererTest {
             SelectionModel sel = new SelectionModel();
             sel.selectClip(track, clip);
             ClipOverlayRenderer.drawAudioClip(gc, clip, Color.GREEN,
-                    10, 80, PIXELS_PER_BEAT, 0.0, 400, 200, sel);
+                    10, 80, PIXELS_PER_BEAT, 0.0, 400, 200, sel,
+                    ClipAudioPaint.NONE, ClipAudioState.unmanaged(clip));
             assertThat(sel.isClipSelected(clip)).isTrue();
         });
     }
@@ -74,7 +77,8 @@ class ClipOverlayRendererTest {
         runOnFxThread(gc -> {
             AudioClip clip = new AudioClip("Off", 100.0, 4.0, null);
             ClipOverlayRenderer.drawAudioClip(gc, clip, Color.BLUE,
-                    10, 80, PIXELS_PER_BEAT, 0.0, 400, 200, null);
+                    10, 80, PIXELS_PER_BEAT, 0.0, 400, 200, null,
+                    ClipAudioPaint.NONE, ClipAudioState.unmanaged(clip));
         });
     }
 

@@ -806,4 +806,28 @@ class SelectionModelTest {
         model.toggleMidiClipSelection(midiTrack, mc);
         assertThat(model.getFocusedTrack()).isSameAs(audioTrack);
     }
+
+    @Test
+    void theClipFocusIsTheMostRecentlySelectedAudioClipOrSaysTheFocusIsMidi() {
+        SelectionModel model = new SelectionModel();
+        Track audioTrack = new Track("A", TrackType.AUDIO);
+        Track midiTrack = new Track("M", TrackType.MIDI);
+        AudioClip first = new AudioClip("first", 0, 1, null);
+        AudioClip second = new AudioClip("second", 1, 1, null);
+        audioTrack.addClip(first);
+        audioTrack.addClip(second);
+        MidiClip mc = midiTrack.getMidiClip();
+        mc.addNote(MidiNoteData.of(60, 0, 4, 100));
+        assertThat(model.getClipFocus()).isEqualTo(ClipFocus.NONE);
+
+        model.selectClip(audioTrack, first);
+        model.toggleClipSelection(audioTrack, second);
+        assertThat(model.getClipFocus()).isEqualTo(new ClipFocus.Audio(audioTrack, second));
+
+        model.toggleMidiClipSelection(midiTrack, mc);
+        assertThat(model.getClipFocus()).isEqualTo(new ClipFocus.Midi(midiTrack));
+
+        model.toggleMidiClipSelection(midiTrack, mc);
+        assertThat(model.getClipFocus()).isEqualTo(new ClipFocus.Audio(audioTrack, second));
+    }
 }

@@ -76,7 +76,7 @@ class ClipRehydratorTest {
         assertThat(result.attached()).containsExactly(first, second, late);
         assertThat(result.rows()).isEmpty();
 
-        new GlueClipsAction(track, first, second).execute();
+        new GlueClipsAction(track, first, second, 48_000.0, 120.0).execute();
         assertThat(track.getClips()).hasSize(2);
         assertThat(track.getClips()).doesNotContain(first, second).contains(late);
     }

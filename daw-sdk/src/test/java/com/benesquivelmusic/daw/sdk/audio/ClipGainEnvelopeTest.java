@@ -173,4 +173,38 @@ class ClipGainEnvelopeTest {
         assertThatThrownBy(() -> env.fillLinearGains(0L, gains, 5))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void fillLinearGains_atAnotherNativeRate_isExactlyLinearAtFrameOfTheRoundedNativeFrame() {
+        // 900, 901 and 902 lie closer together than one reader frame at 96 kHz read at 44.1 kHz.
+        ClipGainEnvelope envelope = new ClipGainEnvelope(List.of(
+                new ClipGainEnvelope.BreakpointDb(200L, -3.0, CurveShape.LINEAR),
+                new ClipGainEnvelope.BreakpointDb(500L, -18.0, CurveShape.S_CURVE),
+                new ClipGainEnvelope.BreakpointDb(900L, 2.0, CurveShape.EXPONENTIAL),
+                new ClipGainEnvelope.BreakpointDb(901L, -9.0, CurveShape.LINEAR),
+                new ClipGainEnvelope.BreakpointDb(902L, -4.0, CurveShape.S_CURVE),
+                new ClipGainEnvelope.BreakpointDb(1400L, -40.0, CurveShape.EXPONENTIAL)));
+        int count = 1500;
+        // {native rate, reader rate, start}: before the first point, inside the S-curve
+        // segment, past the last point, for each direction.
+        int[][] cases = {
+                {96_000, 44_100, 0}, {96_000, 44_100, 321}, {96_000, 44_100, 700},
+                {44_100, 96_000, 0}, {44_100, 96_000, 1524}, {44_100, 96_000, 4000}};
+        for (int[] c : cases) {
+            int nativeRate = c[0];
+            int readerRate = c[1];
+            long start = c[2];
+            float[] expected = new float[count];
+            for (int f = 0; f < count; f++) {
+                expected[f] = (float) envelope.linearAtFrame(
+                        Math.round((start + f) * (double) nativeRate / readerRate));
+            }
+            float[] gains = new float[count];
+
+            envelope.fillLinearGains(start, gains, count, nativeRate, readerRate);
+
+            assertThat(gains).as("%d Hz read at %d Hz from frame %d", nativeRate, readerRate, start)
+                    .containsExactly(expected);
+        }
+    }
 }

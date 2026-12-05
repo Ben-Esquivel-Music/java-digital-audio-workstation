@@ -225,6 +225,26 @@ public final class AudioClip implements TimelineRegion, Clip {
         }
     }
 
+    /**
+     * Makes this clip read what {@code other} reads: its source file path,
+     * source segment list, source-rate metadata and audio buffer, whatever
+     * this clip held before. Nothing else changes.
+     *
+     * <p>For a clip an edit put back on its track after it was off it — a
+     * redo re-adding the clip it built the first time — while a relink, a
+     * Save As or a finished load re-pointed only the clips on the track.</p>
+     *
+     * @param other the clip whose source this clip takes; not {@code null}
+     */
+    public void takeSourceFrom(AudioClip other) {
+        Objects.requireNonNull(other, "other must not be null");
+        // Both fields at once: the other clip's pair already keeps the head invariant.
+        this.sourceSegmentPaths = other.sourceSegmentPaths;
+        this.sourceFilePath = other.sourceFilePath;
+        this.sourceRateMetadata = other.sourceRateMetadata;
+        this.audioData = other.audioData;
+    }
+
     /** Returns the clip gain in dB. */
     public double getGainDb() {
         return gainDb;
@@ -451,13 +471,15 @@ public final class AudioClip implements TimelineRegion, Clip {
     }
 
     /**
-     * Returns this clip's native sample-rate metadata, or {@code null}
-     * if the clip is treated as native-rate-equals-session-rate.
+     * Returns the rate this clip's audio frames are at — the project rate
+     * for an imported or reopened file, the capture rate for a recorded take
+     * — or {@code null} when the clip is treated as playing at the session
+     * rate (a clip with no audio, or one built by hand).
      *
-     * <p>The render pipeline consults this value to decide whether to
-     * perform just-in-time sample-rate conversion (via
-     * {@link com.benesquivelmusic.daw.sdk.audio.SampleRateConverter})
-     * when the session rate differs from the clip's native rate.</p>
+     * <p>When the session rate differs from this rate, the render pipeline
+     * plays the conversion made ahead of playback (see
+     * {@link PlaybackConversionPreparer}), and the clip is silent while
+     * that conversion is not ready.</p>
      *
      * @return the source-rate metadata, or {@code null} if absent
      */

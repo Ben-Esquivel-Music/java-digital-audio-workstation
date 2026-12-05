@@ -236,13 +236,13 @@ class ToolbarAndEditorEditsAreRefusedWhileProjectActionsAreNotAllowedTest {
         AtomicInteger historyDoor = new AtomicInteger();
         AtomicInteger dirty = new AtomicInteger();
         EditorView editor = onFx(EditorView::new);
-        runOnFx(() -> editor.setTrack(track));
+        runOnFx(() -> editor.showClipFocus(new ClipFocus.Audio(track, clip)));
         ClipEditController controller = new ClipEditController(new ClipEditController.Deps(
                 () -> project, () -> undo, new ClipboardManager(), new SelectionModel(),
                 () -> { }, () -> { }, dirty::incrementAndGet, (text, icon) -> { },
                 (level, message, undoCallback) -> pills.add(undoCallback), (level, message) -> { },
                 () -> editor, project::getRippleMode, () -> 1.0,
-                historyDoor::incrementAndGet, allowed::get));
+                historyDoor::incrementAndGet, allowed::get, () -> project.getFormat().sampleRate()));
         runOnFx(controller::onEditorTrim);
         assertThat(clip.getDurationBeats()).as("refused: the clip is untouched").isEqualTo(4.0);
         assertThat(undo.undoSize()).as("no history entry").isZero();

@@ -136,6 +136,12 @@ public final class RenderPipeline {
     // never needs to allocate even when an envelope is present.
     private final float[] gainScratch;
 
+    // The native rate in Hz of the buffer the last resolveAudioData call
+    // returned when that buffer is a conversion, else 0. Gain points index the
+    // clip's own buffer, so a converted read maps its frames back to it.
+    // Confined to the audio thread, like gainScratch.
+    private int resolvedConversionNativeRateHz;
+
     // Story 136 — buffer holding the trailing samples of the most recent
     // metronome-click main-mix contribution that did not fit inside the
     // current block. The next block's mixMetronomeClicks() copies any
@@ -292,18 +298,19 @@ public final class RenderPipeline {
     private final AudioHealthRecord health;
 
     /**
-     * Optional cache of sample-rate-converted clip buffers. When set,
-     * {@link #renderSegment} consults the cache for any clip whose
-     * {@link AudioClip#getSourceRateMetadata()} reports a native rate
-     * different from the session rate, falling back to the raw
-     * {@link AudioClip#getAudioData()} when the cache is absent or the
-     * rates already match. Story 126.
+     * Optional cache of the conversions that {@link PlaybackConversionPreparer}
+     * makes ahead of playback. When set, {@link #renderSegment} plays a clip
+     * whose {@link AudioClip#getSourceRateMetadata()} reports a native rate
+     * unlike the session rate from its stored conversion, and leaves the clip
+     * silent for the block while that conversion is not stored; this thread
+     * never converts. With no cache installed every clip plays its raw
+     * {@link AudioClip#getAudioData()}. Story 126.
      */
     private volatile SampleRateConversionCache srcCache;
 
     /**
-     * SRC quality tier used by the cache when it must materialize a new
-     * conversion. Defaults to {@link QualityTier#MEDIUM}, matching the
+     * SRC quality tier whose stored conversions this pipeline plays.
+     * Defaults to {@link QualityTier#MEDIUM}, matching the
      * persisted default in {@code SettingsModel}.
      */
     private volatile QualityTier srcQualityTier = QualityTier.MEDIUM;
@@ -368,17 +375,15 @@ public final class RenderPipeline {
     }
 
     /**
-     * Installs (or removes) the process-wide
-     * {@link SampleRateConversionCache} used to memoize JIT sample-rate
-     * conversions of clips whose {@link SourceRateMetadata#nativeRateHz()}
-     * differs from the session rate. Story 126.
+     * Installs (or removes) the {@link SampleRateConversionCache} that holds
+     * the conversions, made ahead of playback, of clips whose
+     * {@link SourceRateMetadata#nativeRateHz()} differs from the session
+     * rate. Story 126.
      *
-     * <p>Pass {@code null} to disable just-in-time SRC entirely — the
-     * pipeline will then read each clip's raw {@link AudioClip#getAudioData()}
-     * verbatim, restoring the legacy "we assume the importer already
-     * resampled" behavior.</p>
+     * <p>Pass {@code null} to play every clip's raw
+     * {@link AudioClip#getAudioData()} verbatim.</p>
      *
-     * @param cache the cache, or {@code null} to disable JIT SRC
+     * @param cache the cache, or {@code null} to play raw buffers
      */
     public void setSampleRateConversionCache(SampleRateConversionCache cache) {
         this.srcCache = cache;
@@ -393,8 +398,8 @@ public final class RenderPipeline {
     }
 
     /**
-     * Sets the SRC quality tier used by the cache when materializing a
-     * new conversion. Story 126 — surfaced through the
+     * Sets the SRC quality tier whose stored conversions this pipeline
+     * plays. Story 126 — surfaced through the
      * {@code AudioSettingsDialog} "SRC Quality" combo.
      *
      * @param tier quality tier (must not be {@code null})
@@ -2424,6 +2429,7 @@ public final class RenderPipeline {
             for (int c = 0; c < clips.size(); c++) {
                 AudioClip clip = clips.get(c);
                 float[][] audioData = resolveAudioData(clip);
+                int conversionNativeRateHz = resolvedConversionNativeRateHz;
                 if (audioData == null || audioData.length == 0) {
                     continue;
                 }
@@ -2477,11 +2483,15 @@ public final class RenderPipeline {
                         }
                     }
                 } else {
-                    // Fill the preallocated scratch buffer in a single
-                    // segment-walk pass (no per-sample binary search), then
-                    // apply it across channels. Zero heap allocations on
-                    // the audio thread.
-                    envelope.fillLinearGains((long) srcStart, gainScratch, copyLength);
+                    // The preallocated scratch keeps the audio thread free of allocation.
+                    if (conversionNativeRateHz == 0) {
+                        envelope.fillLinearGains((long) srcStart, gainScratch, copyLength);
+                    } else {
+                        // Gain points index the clip's own native buffer, not this conversion of it.
+                        int sessionRateHz = (int) Math.round(format.sampleRate());
+                        envelope.fillLinearGains((long) srcStart, gainScratch, copyLength,
+                                conversionNativeRateHz, sessionRateHz);
+                    }
                     for (int ch = 0; ch < audioChannels; ch++) {
                         for (int f = 0; f < copyLength; f++) {
                             trackBuffers[t][ch][outStart + f]
@@ -2619,24 +2629,16 @@ public final class RenderPipeline {
 
     /**
      * Returns the {@code [channel][sample]} buffer to read from for
-     * {@code clip}, applying just-in-time sample-rate conversion via the
+     * {@code clip}: its raw {@link AudioClip#getAudioData()} when no cache is
+     * installed or no conversion is needed, the conversion stored ahead in the
      * installed {@link SampleRateConversionCache} when the clip's
-     * {@link SourceRateMetadata#nativeRateHz()} differs from the
-     * session rate. Falls back to {@link AudioClip#getAudioData()} when
-     * no cache is installed or no conversion is required.
-     *
-     * <p><strong>RT-safety caveat:</strong> On a cache <em>hit</em> (the
-     * common steady-state path) this method is a single
-     * {@link java.util.concurrent.ConcurrentHashMap} read — no allocation
-     * and no lock. On a cache <em>miss</em> (the very first block after a
-     * rate-mismatched clip enters the render graph, or after the cache is
-     * invalidated) the conversion is computed inline, which allocates and
-     * is CPU-heavy. Callers that require strict RT guarantees on the first
-     * block should pre-warm the cache before entering the audio callback
-     * (e.g. via {@link SampleRateConversionCache#get} from a setup thread).
-     * Once populated, subsequent blocks are allocation-free.</p>
+     * {@link SourceRateMetadata#nativeRateHz()} differs from the session
+     * rate, and {@code null} — silence for this block — while that conversion
+     * is not stored. It only looks up: one probe of the cache's published
+     * table, no allocation, no lock, no conversion.
      */
     private float[][] resolveAudioData(AudioClip clip) {
+        resolvedConversionNativeRateHz = 0;
         float[][] raw = clip.getAudioData();
         SampleRateConversionCache cache = this.srcCache;
         if (cache == null || raw == null || raw.length == 0) {
@@ -2644,9 +2646,10 @@ public final class RenderPipeline {
         }
         SourceRateMetadata meta = clip.getSourceRateMetadata();
         int sessionRateHz = (int) Math.round(format.sampleRate());
-        if (meta == null || !meta.requiresConversion(sessionRateHz)) {
-            return raw;
+        float[][] resolved = cache.find(raw, meta, sessionRateHz, srcQualityTier);
+        if (resolved != null && resolved != raw) {
+            resolvedConversionNativeRateHz = meta.nativeRateHz();
         }
-        return cache.get(clip.getId(), meta, sessionRateHz, srcQualityTier, () -> raw);
+        return resolved;
     }
 }

@@ -139,6 +139,44 @@ class DuplicateClipsActionTest {
     }
 
     @Test
+    void aRedoneDeleteOfTheCopyAfterARedoneDuplicateKeepsTheCopyOffTheTrack() {
+        Track track = new Track("Drums", TrackType.AUDIO);
+        AudioClip clip = new AudioClip("kick", 0.0, 4.0, null);
+        track.addClip(clip);
+        UndoManager undoManager = new UndoManager();
+        undoManager.execute(new DuplicateClipsAction(List.of(Map.entry(track, clip))));
+        AudioClip copy = track.getClips().getLast();
+        undoManager.execute(new RemoveClipAction(track, copy));
+
+        undoManager.undo();
+        undoManager.undo();
+        undoManager.redo();
+        undoManager.redo();
+
+        assertThat(track.getClips()).as("the deleted copy does not play again").containsExactly(clip);
+    }
+
+    @Test
+    void aRedoneDuplicatePutsBackTheCopyWithTheAudioRelinkedWhileItWasUndone() {
+        Track track = new Track("Drums", TrackType.AUDIO);
+        AudioClip clip = new AudioClip("kick", 0.0, 4.0, "missing/kick.wav");
+        track.addClip(clip);
+        UndoManager undoManager = new UndoManager();
+        undoManager.execute(new DuplicateClipsAction(List.of(Map.entry(track, clip))));
+        AudioClip copy = track.getClips().getLast();
+        undoManager.undo();
+        float[][] relinked = {new float[16]};
+        clip.setSourceFilePath("found/kick.wav");
+        clip.setAudioData(relinked);
+
+        undoManager.redo();
+
+        assertThat(track.getClips()).containsExactly(clip, copy);
+        assertThat(copy.getAudioData()).isSameAs(relinked);
+        assertThat(copy.getSourceFilePath()).isEqualTo("found/kick.wav");
+    }
+
+    @Test
     void shouldRejectNullEntries() {
         assertThatThrownBy(() -> new DuplicateClipsAction(null))
                 .isInstanceOf(NullPointerException.class);

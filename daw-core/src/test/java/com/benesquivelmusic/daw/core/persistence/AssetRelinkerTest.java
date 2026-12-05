@@ -69,17 +69,17 @@ class AssetRelinkerTest {
         assertThat(clip.getAudioData()).isNull();
         assertThat(reopened.project().isDirty()).isFalse();
 
-        List<String> invalidated = new ArrayList<>();
-        AssetRelinker.Applied applied = AssetRelinker.apply(candidate, invalidated::add);
+        AssetRelinker.Applied applied = AssetRelinker.apply(candidate);
 
         assertThat(applied.relinked()).containsExactly(clip);
         assertThat(applied.rows()).isEmpty();
-        assertThat(invalidated).containsExactly(clip.getId());
         assertThat(clip.getSourceFilePath()).isEqualTo(copy.toString());
         assertThat(Arrays.deepEquals(clip.getAudioData(), reopened.importedAudio()))
                 .as("the copy at the project rate, as its import held it")
                 .isTrue();
-        assertThat(clip.getSourceRateMetadata()).isNull();
+        assertThat(clip.getSourceRateMetadata()).as("the project rate its frames are at")
+                .isEqualTo(new SourceRateMetadata((int) reopened.project().getFormat().sampleRate(),
+                        clip.getAudioData().length, clip.getAudioData()[0].length));
         assertThat(reopened.project().isDirty()).as("a relink is an edit").isTrue();
 
         saved(reopened.manager(), reopened.manager().getCurrentDawProject());
@@ -98,7 +98,7 @@ class AssetRelinkerTest {
 
         RelinkPreparation.Candidate candidate =
                 (RelinkPreparation.Candidate) new AssetRelinker().prepare(request, copy);
-        AssetRelinker.apply(candidate, id -> { });
+        AssetRelinker.apply(candidate);
         saved(reopened.manager(), reopened.manager().getCurrentDawProject());
 
         assertThat(onlyClip(reopened.project()).getAudioData()).isNotNull();
@@ -139,7 +139,7 @@ class AssetRelinkerTest {
         RelinkPreparation prepared = new AssetRelinker().prepare(request, movedSegments.get(1));
 
         assertThat(prepared).isInstanceOf(RelinkPreparation.Candidate.class);
-        AssetRelinker.Applied applied = AssetRelinker.apply((RelinkPreparation.Candidate) prepared, id -> { });
+        AssetRelinker.Applied applied = AssetRelinker.apply((RelinkPreparation.Candidate) prepared);
         assertThat(applied.relinked()).containsExactly(clip);
         assertThat(clip.getSourceSegmentPaths())
                 .containsExactly(movedSegments.get(0).toString(), movedSegments.get(1).toString());
@@ -231,11 +231,9 @@ class AssetRelinkerTest {
 
         RelinkPreparation.Candidate candidate =
                 (RelinkPreparation.Candidate) new AssetRelinker().prepare(request, found);
-        List<String> invalidated = new ArrayList<>();
-        AssetRelinker.Applied applied = AssetRelinker.apply(candidate, invalidated::add);
+        AssetRelinker.Applied applied = AssetRelinker.apply(candidate);
 
         assertThat(applied.relinked()).containsExactly(first, second);
-        assertThat(invalidated).containsExactly(first.getId(), second.getId());
         float[][] relinkedAudio = first.getAudioData();
         assertThat(relinkedAudio).isNotNull().isNotSameAs(stale);
         assertThat(second.getAudioData()).as("one array for the source").isSameAs(relinkedAudio);
@@ -244,7 +242,7 @@ class AssetRelinkerTest {
         assertThat(unrelated.getSourceFilePath()).isEqualTo(tempDir.resolve("other.wav").toString());
         assertThat(unrelated.getAudioData()).isNull();
         assertThat(project.isDirty()).isTrue();
-        new GlueClipsAction(drums, first, second).execute();
+        new GlueClipsAction(drums, first, second, 48_000.0, 120.0).execute();
         assertThat(drums.getClips()).singleElement().extracting(AudioClip::getAudioData).isSameAs(relinkedAudio);
     }
 
@@ -308,7 +306,7 @@ class AssetRelinkerTest {
             assertThat(candidate.usedSeconds()).isEqualTo(0.5);
         });
         // Confirmed: it applies as it is.
-        AssetRelinker.apply((RelinkPreparation.Candidate) longer, id -> { });
+        AssetRelinker.apply((RelinkPreparation.Candidate) longer);
         assertThat(tooLong.getAudioData()).isNotNull();
         assertThat(tooLong.getAudioData()[0]).hasSize(RATE / 2);
     }
@@ -357,7 +355,7 @@ class AssetRelinkerTest {
 
         RelinkPreparation prepared = new AssetRelinker().prepare(request, moved);
         assertThat(prepared).isInstanceOf(RelinkPreparation.Candidate.class);
-        AssetRelinker.Applied applied = AssetRelinker.apply((RelinkPreparation.Candidate) prepared, id -> { });
+        AssetRelinker.Applied applied = AssetRelinker.apply((RelinkPreparation.Candidate) prepared);
 
         assertThat(applied.relinked()).containsExactlyInAnyOrder(bed, objectOne, objectTwo);
         assertThat(Arrays.deepEquals(bed.getAudioData(), bedImported)).isTrue();
@@ -498,7 +496,7 @@ class AssetRelinkerTest {
             assertThat(candidate.locatedName()).isEqualTo("scene.wav");
         });
         // Confirmed: the file is attached as a plain file to every clip.
-        AssetRelinker.Applied applied = AssetRelinker.apply((RelinkPreparation.Candidate) prepared, id -> { });
+        AssetRelinker.Applied applied = AssetRelinker.apply((RelinkPreparation.Candidate) prepared);
         assertThat(applied.rows()).isEmpty();
         assertThat(bed.getAudioData()).hasNumberOfRows(2);
         assertThat(object.getAudioData()).isSameAs(bed.getAudioData());
@@ -525,7 +523,7 @@ class AssetRelinkerTest {
             assertThat(candidate.needsConfirmation()).isTrue();
         });
         // Confirmed: the file is attached as a plain file to every clip, whatever its name.
-        AssetRelinker.Applied applied = AssetRelinker.apply((RelinkPreparation.Candidate) prepared, id -> { });
+        AssetRelinker.Applied applied = AssetRelinker.apply((RelinkPreparation.Candidate) prepared);
         assertThat(applied.rows()).isEmpty();
         assertThat(bed.getAudioData()).hasNumberOfRows(2);
         assertThat(object.getAudioData()).isSameAs(bed.getAudioData());
@@ -742,6 +740,6 @@ class AssetRelinkerTest {
                 new AssetReference.SingleFile(original.toString()));
         RelinkPreparation prepared = new AssetRelinker().prepare(request, located);
         assertThat(prepared).isInstanceOf(RelinkPreparation.Candidate.class);
-        return AssetRelinker.apply((RelinkPreparation.Candidate) prepared, id -> { });
+        return AssetRelinker.apply((RelinkPreparation.Candidate) prepared);
     }
 }

@@ -16,6 +16,7 @@ import com.benesquivelmusic.daw.core.analysis.InputLevelMonitorRegistry;
 import com.benesquivelmusic.daw.core.audio.AudioClip;
 import com.benesquivelmusic.daw.core.audio.AudioDeviceManager;
 import com.benesquivelmusic.daw.core.audio.AudioEngine;
+import com.benesquivelmusic.daw.core.audio.SampleRateConversionCache;
 import com.benesquivelmusic.daw.core.audio.SplitClipAction;
 import com.benesquivelmusic.daw.core.automation.AutomationParameter;
 import com.benesquivelmusic.daw.core.event.EventBusPublisher;
@@ -23,6 +24,7 @@ import com.benesquivelmusic.daw.core.export.MidiFileExporter;
 import com.benesquivelmusic.daw.core.export.TrackBouncer;
 import com.benesquivelmusic.daw.core.export.WavExporter;
 import com.benesquivelmusic.daw.core.mixer.MixerChannel;
+import com.benesquivelmusic.daw.core.persistence.AtomicFileWriter;
 import com.benesquivelmusic.daw.core.project.DawProject;
 import com.benesquivelmusic.daw.core.track.Track;
 import com.benesquivelmusic.daw.core.track.TrackFoldState;
@@ -31,6 +33,7 @@ import com.benesquivelmusic.daw.core.undo.CompoundUndoableAction;
 import com.benesquivelmusic.daw.core.undo.UndoManager;
 import com.benesquivelmusic.daw.core.undo.UndoableAction;
 import com.benesquivelmusic.daw.sdk.audio.AudioDeviceInfo;
+import com.benesquivelmusic.daw.sdk.audio.SampleRateConverter.QualityTier;
 import com.benesquivelmusic.daw.sdk.event.MixerEvent;
 import com.benesquivelmusic.daw.app.ui.motion.MotionManager;
 
@@ -56,6 +59,7 @@ import javafx.stage.Stage;
 import javafx.util.Duration;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -64,7 +68,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -103,6 +110,13 @@ import java.util.logging.Logger;
 final class TrackStripController {
 
     private static final Logger LOG = Logger.getLogger(TrackStripController.class.getName());
+
+    /**
+     * The files a WAV export is writing. Static, because this controller is
+     * rebuilt for each project while an export may outlive it. FX thread
+     * adds and removes, so two exports to one file are refused deterministically.
+     */
+    private static final Set<Path> WAV_EXPORTS_IN_FLIGHT = ConcurrentHashMap.newKeySet();
 
     /** Icon size for track-strip controls (mute, solo, arm). */
     static final double TRACK_CONTROL_ICON_SIZE = 14;
@@ -686,6 +700,7 @@ final class TrackStripController {
             }
             if (arrangementCanvas != null) {
                 arrangementCanvas.toggleAutomationFold(track);
+                markDirty.run();
                 // No need to update the glyph here — the canvas's fold
                 // listener fires `refreshFoldGlyph` for us, which keeps a
                 // single source of truth for the icon.
@@ -1184,7 +1199,9 @@ final class TrackStripController {
                 private ClipEditOperations.Result result;
                 @Override public String description() { return "Paste Over: " + track.getName(); }
                 @Override public void execute() {
-                    result = ClipEditOperations.pasteOver(track, clipsToPaste, playhead);
+                    if (result == null || !result.redo(track)) {
+                        result = ClipEditOperations.pasteOver(track, clipsToPaste, playhead);
+                    }
                 }
                 @Override public void undo() {
                     result.undo(track);
@@ -1295,7 +1312,9 @@ final class TrackStripController {
                 private ClipEditOperations.Result result;
                 @Override public String description() { return "Crop: " + track.getName(); }
                 @Override public void execute() {
-                    result = ClipEditOperations.crop(track, selStart, selEnd);
+                    if (result == null || !result.redo(track)) {
+                        result = ClipEditOperations.crop(track, selStart, selEnd);
+                    }
                 }
                 @Override public void undo() {
                     result.undo(track);
@@ -1834,52 +1853,147 @@ final class TrackStripController {
 
     /**
      * The track menu's "Export as WAV" once the user named {@code file}:
-     * bounces {@code track} and writes it there, on the FX thread. Read
-     * again after the save chooser returns, the window's edit gate refuses
-     * the export while it says no: nothing is bounced or written, nothing is
-     * shown, and that is logged at INFO, because nothing in the window can
-     * show that the export the user asked for was not written (PR #989
-     * review 5711460812).
+     * snapshots {@code track} on the FX thread and bounces and writes it on
+     * a worker, behind a modeless progress window, so the person keeps
+     * editing and playing (342-R62 to R68). The file is the track as it was
+     * at the call; an admitted export runs to its end whatever the gate or
+     * the project does meanwhile. Read again after the save chooser
+     * returns, the window's edit gate refuses the export while it says no:
+     * nothing is bounced or written, nothing is shown, and that is logged at
+     * INFO, because nothing in the window can show that the export the user
+     * asked for was not written (PR #989 review 5711460812). A second export
+     * to a file one is still writing is refused with a status-bar reason.
      *
      * @param track the track to export
      * @param file  the file the user named
-     * @return whether the export was admitted
+     * @return completes once the export's outcome is shown; already complete
+     *         for a refused export
      */
-    boolean exportTrackAsWav(Track track, java.io.File file) {
+    CompletableFuture<Void> exportTrackAsWav(Track track, java.io.File file) {
         if (!projectActionsAllowed.getAsBoolean()) {
             LOG.info(() -> "The WAV export of “" + track.getName() + "” to “" + file.getAbsolutePath()
                     + "” was not written: the project could not be edited.");
-            return false;
+            return CompletableFuture.completedFuture(null);
         }
-        int sampleRate = (int) project.getFormat().sampleRate();
-        int bitDepth = project.getFormat().bitDepth();
-        int channels = project.getFormat().channels();
-        double tempo = project.getTransport().getTempo();
-        float[][] audioData = TrackBouncer.bounce(track, sampleRate, tempo, channels);
-        if (audioData == null) {
-            notificationBar.show(NotificationLevel.WARNING,
-                    "No audio data to export for track: " + track.getName());
-            return true;
-        }
-        statusBarLabel.setText("Exporting WAV: " + track.getName() + "…");
-        statusBarLabel.setGraphic(IconNode.of(DawIcon.WAV, 12));
-        try {
-            WavExporter.write(audioData, sampleRate, bitDepth,
-                    com.benesquivelmusic.daw.sdk.export.DitherType.TPDF,
-                    com.benesquivelmusic.daw.sdk.export.AudioMetadata.EMPTY,
-                    file.toPath());
-            statusBarLabel.setText("Exported WAV: " + track.getName() + " → " + file.getName());
-            notificationBar.show(NotificationLevel.SUCCESS,
-                    "Exported WAV: " + track.getName() + " → " + file.getAbsolutePath());
-            LOG.info(() -> "Exported track " + track.getName() + " as WAV to " + file.getAbsolutePath());
-        } catch (IOException ex) {
-            statusBarLabel.setText("WAV export failed: " + ex.getMessage());
+        Path target = file.toPath().toAbsolutePath().normalize();
+        if (!WAV_EXPORTS_IN_FLIGHT.add(target)) {
+            statusBarLabel.setText("Already exporting to " + file.getName() + " — not exported again");
             statusBarLabel.setGraphic(IconNode.of(DawIcon.WARNING, 12));
-            notificationBar.show(NotificationLevel.ERROR,
-                    "WAV export failed: " + ex.getMessage());
-            LOG.log(Level.WARNING, "WAV export failed for track " + track.getName(), ex);
+            return CompletableFuture.completedFuture(null);
         }
-        return true;
+        TaskProgressIndicator openedProgress = null;
+        try {
+            List<TrackBouncer.ClipSnapshot> clips = TrackBouncer.snapshot(track);
+            WavExportJob job = new WavExportJob(track.getName(), target, clips,
+                    (int) project.getFormat().sampleRate(), project.getFormat().bitDepth(),
+                    project.getFormat().channels(), project.getTransport().getTempo(),
+                    audioEngine.getSampleRateConversionCache(), audioEngine.getSrcQualityTier());
+            TaskProgressIndicator progress = new TaskProgressIndicator(
+                    rootPane.getScene() != null ? rootPane.getScene().getWindow() : null,
+                    "Exporting WAV: " + job.trackName() + "…", FxDispatcher.getDefault());
+            openedProgress = progress;
+            progress.hideCancelButton();
+            progress.show();
+            progress.update(-1.0, "“" + job.trackName() + "” → " + target);
+            statusBarLabel.setText("Exporting WAV: " + job.trackName() + "…");
+            statusBarLabel.setGraphic(IconNode.of(DawIcon.WAV, 12));
+
+            CompletableFuture<Void> shown = new CompletableFuture<>();
+            Thread.ofPlatform().daemon(true).name("daw-wav-export").start(() -> {
+                WavExportOutcome outcome = runWavExport(job);
+                FxDispatcher.runOnFx(() -> {
+                    try {
+                        progress.close();
+                        showWavExportOutcome(job, outcome);
+                    } finally {
+                        WAV_EXPORTS_IN_FLIGHT.remove(target);
+                        shown.complete(null);
+                    }
+                });
+            });
+            return shown;
+        } catch (RuntimeException | Error failure) {
+            // No worker will post back for this export: release its file and say it was not written.
+            WAV_EXPORTS_IN_FLIGHT.remove(target);
+            try {
+                if (openedProgress != null) {
+                    openedProgress.close();
+                }
+            } finally {
+                showWavExportFailure(track.getName(), target, failure);
+            }
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    /** What an export's worker reads: a detached copy of the track and the project's format, taken at the click. */
+    private record WavExportJob(String trackName, Path target, List<TrackBouncer.ClipSnapshot> clips,
+                                int sampleRate, int bitDepth, int channels, double tempo,
+                                SampleRateConversionCache conversionCache, QualityTier tier) {
+    }
+
+    /**
+     * How an export's worker ended.
+     *
+     * @param written whether the file was written; {@code false} with no
+     *                failure when the track had no audio
+     * @param failure the reason the export failed, or {@code null}
+     */
+    private record WavExportOutcome(boolean written, Throwable failure) {
+    }
+
+    /**
+     * Bounces the snapshot and writes it through the atomic writer, whose
+     * fresh temp per write keeps two exports reaching one file by two
+     * spellings from writing into one staging file, and whose failed write
+     * leaves the file that was there untouched.
+     * Worker thread: touches no track, clip, project or JavaFX object.
+     */
+    private static WavExportOutcome runWavExport(WavExportJob job) {
+        try {
+            float[][] audioData = TrackBouncer.bounce(job.clips(), job.sampleRate(), job.tempo(), job.channels(),
+                    job.conversionCache(), job.tier());
+            if (audioData == null) {
+                return new WavExportOutcome(false, null);
+            }
+            new AtomicFileWriter().write(job.target(), out -> WavExporter.write(audioData, job.sampleRate(),
+                    job.bitDepth(), com.benesquivelmusic.daw.sdk.export.DitherType.TPDF,
+                    com.benesquivelmusic.daw.sdk.export.AudioMetadata.EMPTY, out));
+            return new WavExportOutcome(true, null);
+        } catch (IOException | RuntimeException | Error failure) {
+            // Whatever the worker throws, the post-back must run: an uncaught Error would leave the
+            // progress window open and the target marked as being exported. This export alone failed.
+            return new WavExportOutcome(false, failure);
+        }
+    }
+
+    /** The export's outcome in the status bar and the notifications. FX thread. */
+    private void showWavExportOutcome(WavExportJob job, WavExportOutcome outcome) {
+        Path target = job.target();
+        if (outcome.failure() != null) {
+            showWavExportFailure(job.trackName(), target, outcome.failure());
+        } else if (!outcome.written()) {
+            statusBarLabel.setText("No audio data to export for track: " + job.trackName());
+            notificationBar.show(NotificationLevel.WARNING,
+                    "No audio data to export for track: " + job.trackName());
+        } else {
+            statusBarLabel.setText("Exported WAV: " + job.trackName() + " → " + target.getFileName());
+            notificationBar.show(NotificationLevel.SUCCESS,
+                    "Exported WAV: " + job.trackName() + " → " + target);
+            LOG.info(() -> "Exported track " + job.trackName() + " as WAV to " + target);
+        }
+    }
+
+    /** A failed export in the status bar and the notifications. FX thread. */
+    private void showWavExportFailure(String trackName, Path target, Throwable failure) {
+        String reason = failure instanceof OutOfMemoryError
+                ? "not enough memory"
+                : Objects.requireNonNullElse(failure.getMessage(), failure.getClass().getSimpleName());
+        statusBarLabel.setText("WAV export failed: " + trackName + " → " + target.getFileName());
+        statusBarLabel.setGraphic(IconNode.of(DawIcon.WARNING, 12));
+        notificationBar.show(NotificationLevel.ERROR,
+                "WAV export of " + trackName + " to " + target + " failed: " + reason);
+        LOG.log(Level.WARNING, failure, () -> "WAV export failed for track " + trackName + " to " + target);
     }
 
     /**

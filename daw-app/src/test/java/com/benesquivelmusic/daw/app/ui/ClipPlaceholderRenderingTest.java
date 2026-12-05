@@ -196,7 +196,7 @@ class ClipPlaceholderRenderingTest {
         Canvas canvas = new Canvas(width, LANE_HEIGHT);
         AudioClip clip = new AudioClip("Verse", 0.0, 40.0, Path.of("library", "verse.wav").toAbsolutePath().toString());
         ClipOverlayRenderer.drawAudioClip(canvas.getGraphicsContext2D(), clip, Color.STEELBLUE, 0.0, LANE_HEIGHT,
-                40.0, scrollXBeats, width, LANE_HEIGHT, null, 0.0, 0, state);
+                40.0, scrollXBeats, width, LANE_HEIGHT, null, ClipAudioPaint.NONE, state);
         WritableImage image = canvas.snapshot(new SnapshotParameters(), null);
         assertThat((int) image.getWidth()).as("fixture: one snapshot pixel per canvas pixel").isEqualTo(width);
         int[] argb = new int[width * LANE_HEIGHT];

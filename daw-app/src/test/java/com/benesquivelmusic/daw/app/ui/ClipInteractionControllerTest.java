@@ -6,7 +6,10 @@ import com.benesquivelmusic.daw.core.audio.AudioClip;
 import com.benesquivelmusic.daw.core.audio.AudioFormat;
 import com.benesquivelmusic.daw.core.audio.FadeClipAction;
 import com.benesquivelmusic.daw.core.audio.FadeCurveType;
+import com.benesquivelmusic.daw.core.audio.SetClipGainEnvelopeAction;
 import com.benesquivelmusic.daw.core.audio.SplitClipAction;
+import com.benesquivelmusic.daw.core.automation.AutomationParameter;
+import com.benesquivelmusic.daw.core.automation.AutomationPoint;
 import com.benesquivelmusic.daw.core.comping.CompileCompAction;
 import com.benesquivelmusic.daw.core.project.DawProject;
 import com.benesquivelmusic.daw.core.audio.CrossTrackMoveAction;
@@ -15,6 +18,9 @@ import com.benesquivelmusic.daw.core.midi.MidiNoteData;
 import com.benesquivelmusic.daw.core.track.Track;
 import com.benesquivelmusic.daw.core.track.TrackType;
 import com.benesquivelmusic.daw.core.undo.UndoManager;
+import com.benesquivelmusic.daw.sdk.audio.ClipGainEnvelope;
+import com.benesquivelmusic.daw.sdk.audio.CurveShape;
+import com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata;
 import com.benesquivelmusic.daw.sdk.edit.RippleMode;
 
 import javafx.application.Platform;
@@ -95,6 +101,7 @@ class ClipInteractionControllerTest {
                 () -> { /* onTimeStretchClip no-op */ },
                 () -> { /* onPitchShiftClip no-op */ },
                 () -> true,
+                () -> 48_000.0,
                 () -> project.markDirty());
     }
 
@@ -1052,6 +1059,297 @@ class ClipInteractionControllerTest {
         assertThat(track.getClips()).hasSize(1);
     }
 
+    // ── Clip gain points: the Pencil adds and drags, a right-click deletes ───
+
+    /** An 8-beat clip at beat 0 reads frames 0 to 192 000 at 48 kHz and 120 BPM; beat b is x = 40 b. */
+    private Track trackWithClip(AudioClip clip) {
+        Track track = new Track("Track 1", TrackType.AUDIO);
+        track.addClip(clip);
+        tracks.add(track);
+        return track;
+    }
+
+    private ArrangementCanvas gainEditingCanvas() {
+        ArrangementCanvas canvas = new ArrangementCanvas();
+        canvas.setTracks(tracks);
+        canvas.setTimebase(() -> 48_000.0, () -> 120.0);
+        new ClipInteractionController(canvas, createHost()).install();
+        return canvas;
+    }
+
+    private static double gainY(ArrangementCanvas canvas, double db) {
+        double inset = ClipOverlayRenderer.CLIP_INSET;
+        return ClipGainEnvelopeRenderer.dbToY(db, canvas.computeLaneY(0) + inset,
+                canvas.mainLaneHeight(0) - 2 * inset);
+    }
+
+    private static ClipGainEnvelope flatAtBeats1And4And7() {
+        return new ClipGainEnvelope(List.of(
+                new ClipGainEnvelope.BreakpointDb(24_000L, 0.0, CurveShape.LINEAR),
+                new ClipGainEnvelope.BreakpointDb(96_000L, 0.0, CurveShape.LINEAR),
+                new ClipGainEnvelope.BreakpointDb(168_000L, 0.0, CurveShape.LINEAR)));
+    }
+
+    @Test
+    void aPencilClickOnAClipWithoutAnEnvelopeAddsAPointAtItsGainSoTheLevelDoesNotChange() throws Exception {
+        AudioClip clip = new AudioClip("Vocal", 0.0, 8.0, null);
+        clip.setGainDb(-6.0);
+        Track track = trackWithClip(clip);
+        activeTool = EditTool.PENCIL;
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = gainEditingCanvas();
+            double wellAboveTheClipsLevel = gainY(canvas, 6.0);
+            canvas.fireEvent(mousePressed(80.0, wellAboveTheClipsLevel));   // beat 2
+            canvas.fireEvent(mouseReleased(80.0, wellAboveTheClipsLevel));
+        });
+
+        assertThat(track.getClips()).hasSize(1);
+        ClipGainEnvelope envelope = clip.gainEnvelope().orElseThrow();
+        assertThat(envelope.breakpoints()).hasSize(1);
+        assertThat(envelope.breakpoints().getFirst().frameOffsetInClip()).isEqualTo(48_000L);
+        assertThat(envelope.dbAtFrame(0L)).as("the level heard").isCloseTo(-6.0, within(1e-9));
+        assertThat(undoManager.undoSize()).isEqualTo(1);
+    }
+
+    @Test
+    void aPencilPointOnATakeAtAnotherNativeRateIsStoredAtTheNativeFrameUnderThePointer() throws Exception {
+        AudioClip take = new AudioClip("Take", 0.0, 8.0, null);
+        take.setSourceRateMetadata(SourceRateMetadata.of(44_100, 1));
+        trackWithClip(take);
+        activeTool = EditTool.PENCIL;
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = gainEditingCanvas();   // plays at 48 kHz
+            canvas.fireEvent(mousePressed(80.0, gainY(canvas, 0.0)));   // beat 2
+            canvas.fireEvent(mouseReleased(80.0, gainY(canvas, 0.0)));
+        });
+
+        assertThat(take.gainEnvelope().orElseThrow().breakpoints().getFirst().frameOffsetInClip())
+                .as("beat 2 of the take's own 44.1 kHz buffer, not of the 48 kHz playback")
+                .isEqualTo(44_100L);
+    }
+
+    @Test
+    void aPencilClickOnAFileClipWhoseAudioIsNotLoadedAddsNoPoint() throws Exception {
+        AudioClip loading = new AudioClip("Vocal", 0.0, 8.0, "/audio/vocal.wav");
+        Track track = trackWithClip(loading);
+        activeTool = EditTool.PENCIL;
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = gainEditingCanvas();
+            canvas.fireEvent(mousePressed(80.0, gainY(canvas, 0.0)));   // beat 2
+            canvas.fireEvent(mouseReleased(80.0, gainY(canvas, 0.0)));
+        });
+
+        assertThat(loading.gainEnvelope()).isEmpty();
+        assertThat(track.getClips()).containsExactly(loading);
+        assertThat(undoManager.canUndo()).as("no undo entry").isFalse();
+    }
+
+    @Test
+    void draggingTheMiddlePointDownSetsItsLevelAsOneUndoEntryThatUndoesAlone() throws Exception {
+        AudioClip clip = new AudioClip("Vocal", 0.0, 8.0, null);
+        trackWithClip(clip);
+        ClipGainEnvelope flat = flatAtBeats1And4And7();
+        undoManager.execute(new SetClipGainEnvelopeAction(clip, flat));
+        activeTool = EditTool.PENCIL;
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = gainEditingCanvas();
+            canvas.fireEvent(mousePressed(160.0, gainY(canvas, 0.0)));     // the point at beat 4
+            canvas.fireEvent(mouseDragged(160.0, gainY(canvas, -6.0)));
+            canvas.fireEvent(mouseDragged(160.0, gainY(canvas, -12.0)));
+            canvas.fireEvent(mouseReleased(160.0, gainY(canvas, -12.0)));
+        });
+
+        ClipGainEnvelope moved = clip.gainEnvelope().orElseThrow();
+        assertThat(moved.breakpoints()).hasSize(3);
+        assertThat(moved.breakpoints().get(1).frameOffsetInClip()).isEqualTo(96_000L);
+        assertThat(moved.dbAtFrame(96_000L)).isCloseTo(-12.0, within(1e-6));
+        assertThat(undoManager.undoSize()).isEqualTo(2);
+
+        undoManager.undo();
+        assertThat(clip.gainEnvelope()).contains(flat);
+    }
+
+    @Test
+    void rightClickOnTheOnlyPointClearsTheEnvelopeAndTheClipPlaysAtItsGain() throws Exception {
+        AudioClip clip = new AudioClip("Vocal", 0.0, 8.0, null);
+        clip.setGainDb(-6.0);
+        clip.setGainEnvelope(new ClipGainEnvelope(List.of(
+                new ClipGainEnvelope.BreakpointDb(48_000L, -3.0, CurveShape.LINEAR))));
+        Track track = trackWithClip(clip);
+        activeTool = EditTool.POINTER;
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = gainEditingCanvas();
+            canvas.fireEvent(mousePressedSecondary(80.0, gainY(canvas, -3.0)));   // the point at beat 2
+        });
+
+        assertThat(clip.gainEnvelope()).isEmpty();
+        assertThat(clip.getGainDb()).isEqualTo(-6.0);
+        assertThat(track.getClips()).hasSize(1);
+        assertThat(undoManager.undoSize()).isEqualTo(1);
+    }
+
+    @Test
+    void aPointDraggedOntoItsNeighbourStopsOneFrameShortAndNoPointIsLost() throws Exception {
+        AudioClip clip = new AudioClip("Vocal", 0.0, 8.0, null);
+        trackWithClip(clip);
+        clip.setGainEnvelope(flatAtBeats1And4And7());
+        activeTool = EditTool.PENCIL;
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = gainEditingCanvas();
+            double y = gainY(canvas, 0.0);
+            canvas.fireEvent(mousePressed(160.0, y));      // the point at beat 4
+            canvas.fireEvent(mouseDragged(280.0, y));      // onto the point at beat 7
+            canvas.fireEvent(mouseReleased(320.0, y));     // and past it
+        });
+
+        assertThat(clip.gainEnvelope().orElseThrow().breakpoints())
+                .extracting(ClipGainEnvelope.BreakpointDb::frameOffsetInClip)
+                .containsExactly(24_000L, 167_999L, 168_000L);
+    }
+
+    @Test
+    void aDragAbandonedByAToolChangeLeavesTheEnvelopeAsItWasWithNoUndoEntry() throws Exception {
+        AudioClip clip = new AudioClip("Vocal", 0.0, 8.0, null);
+        trackWithClip(clip);
+        ClipGainEnvelope flat = flatAtBeats1And4And7();
+        clip.setGainEnvelope(flat);
+        activeTool = EditTool.PENCIL;
+        AtomicReference<ClipGainEnvelope> duringTheDrag = new AtomicReference<>();
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = gainEditingCanvas();
+            canvas.fireEvent(mousePressed(160.0, gainY(canvas, 0.0)));
+            canvas.fireEvent(mouseDragged(200.0, gainY(canvas, -12.0)));
+            duringTheDrag.set(clip.gainEnvelope().orElseThrow());
+            activeTool = EditTool.POINTER;                                 // a tool shortcut mid-drag
+            canvas.fireEvent(mouseReleased(200.0, gainY(canvas, -12.0)));
+        });
+
+        assertThat(duringTheDrag.get()).as("the clip while the drag previews").isSameAs(flat);
+        assertThat(clip.gainEnvelope()).contains(flat);
+        assertThat(undoManager.canUndo()).as("no undo entry").isFalse();
+    }
+
+    @Test
+    void aPointGrabbedOffItsCentreStillReachesBothEndsOfTheRange() throws Exception {
+        AudioClip clip = new AudioClip("Vocal", 0.0, 8.0, null);
+        trackWithClip(clip);
+        clip.setGainEnvelope(flatAtBeats1And4And7());
+        activeTool = EditTool.PENCIL;
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = gainEditingCanvas();
+            double centre = gainY(canvas, 0.0);
+            canvas.fireEvent(mousePressed(40.0, centre + 5.0));          // below the point at beat 1
+            canvas.fireEvent(mouseDragged(40.0, centre + 1_000.0));      // far below the lane
+            canvas.fireEvent(mouseReleased(40.0, centre + 1_000.0));
+            canvas.fireEvent(mousePressed(280.0, centre - 5.0));         // above the point at beat 7
+            canvas.fireEvent(mouseDragged(280.0, centre - 1_000.0));     // far above the lane
+            canvas.fireEvent(mouseReleased(280.0, centre - 1_000.0));
+        });
+
+        List<ClipGainEnvelope.BreakpointDb> points = clip.gainEnvelope().orElseThrow().breakpoints();
+        assertThat(points.get(0).dbGain()).isEqualTo(ClipGainEnvelopeRenderer.MIN_DB);
+        assertThat(points.get(2).dbGain()).isEqualTo(ClipGainEnvelopeRenderer.MAX_DB);
+    }
+
+    /** Beats 0 to 8 and 4 to 12 on one track: the second, added later, is drawn over beats 4 to 8. */
+    private static AudioClip coveredClip() {
+        return new AudioClip("Verse", 0.0, 8.0, null);
+    }
+
+    private static AudioClip clipDrawnOnTop() {
+        return new AudioClip("Chorus", 4.0, 8.0, null);
+    }
+
+    @Test
+    void aPencilClickWhereTwoClipsOverlapAddsThePointToTheClipDrawnOnTop() throws Exception {
+        AudioClip covered = coveredClip();
+        AudioClip onTop = clipDrawnOnTop();
+        trackWithClip(covered).addClip(onTop);
+        activeTool = EditTool.PENCIL;
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = gainEditingCanvas();
+            canvas.fireEvent(mousePressed(240.0, gainY(canvas, 0.0)));   // beat 6
+            canvas.fireEvent(mouseReleased(240.0, gainY(canvas, 0.0)));
+        });
+
+        assertThat(onTop.gainEnvelope().orElseThrow().breakpoints())
+                .extracting(ClipGainEnvelope.BreakpointDb::frameOffsetInClip)
+                .as("beat 2 of the top clip")
+                .containsExactly(48_000L);
+        assertThat(covered.gainEnvelope()).isEmpty();
+    }
+
+    @Test
+    void aCoveredClipsPointUnderTheTopClipCannotBeGrabbedWhileTheTopClipsPointsStayEditable() throws Exception {
+        AudioClip covered = coveredClip();
+        ClipGainEnvelope coveredRide = new ClipGainEnvelope(List.of(
+                new ClipGainEnvelope.BreakpointDb(144_000L, 0.0, CurveShape.LINEAR)));      // beat 6
+        covered.setGainEnvelope(coveredRide);
+        AudioClip onTop = clipDrawnOnTop();
+        onTop.setGainEnvelope(new ClipGainEnvelope(List.of(
+                new ClipGainEnvelope.BreakpointDb(24_000L, 0.0, CurveShape.LINEAR),         // beat 5
+                new ClipGainEnvelope.BreakpointDb(72_000L, 0.0, CurveShape.LINEAR))));      // beat 7
+        trackWithClip(covered).addClip(onTop);
+        activeTool = EditTool.PENCIL;
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = gainEditingCanvas();
+            canvas.fireEvent(mousePressedSecondary(280.0, gainY(canvas, 0.0)));   // the top clip's point at beat 7
+            canvas.fireEvent(mousePressed(240.0, gainY(canvas, 0.0)));            // the covered clip's point
+            canvas.fireEvent(mouseDragged(240.0, gainY(canvas, -12.0)));
+            canvas.fireEvent(mouseReleased(240.0, gainY(canvas, -12.0)));
+        });
+
+        assertThat(covered.gainEnvelope().orElseThrow()).as("the covered clip's ride").isSameAs(coveredRide);
+        assertThat(onTop.gainEnvelope().orElseThrow().breakpoints())
+                .extracting(ClipGainEnvelope.BreakpointDb::frameOffsetInClip)
+                .as("the right-click deleted beat 7; the press added beat 6 on the top clip")
+                .containsExactly(24_000L, 48_000L);
+    }
+
+    @Test
+    void atTheTopClipsEdgeAHandleCanBeHitOnlyOnItsVisibleHalf() throws Exception {
+        AudioClip covered = coveredClip();
+        covered.setGainEnvelope(new ClipGainEnvelope(List.of(
+                new ClipGainEnvelope.BreakpointDb(94_800L, 0.0, CurveShape.LINEAR),         // beat 3.95, x 158
+                new ClipGainEnvelope.BreakpointDb(96_060L, 0.0, CurveShape.LINEAR))));      // beat 4.0025, x 160.1
+        AudioClip onTop = clipDrawnOnTop();
+        Track track = trackWithClip(covered);
+        track.addClip(onTop);
+        activeTool = EditTool.ERASER;
+        AtomicReference<ClipGainEnvelope> afterTheErase = new AtomicReference<>();
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = gainEditingCanvas();
+            double y = gainY(canvas, 0.0);
+            canvas.fireEvent(mousePressed(159.5, y));      // left of beat 4: the visible half of the x 160.1 handle
+            afterTheErase.set(covered.gainEnvelope().orElseThrow());
+            activeTool = EditTool.PENCIL;
+            canvas.fireEvent(mousePressed(165.0, y));      // on the top clip, 7 px right of the x 158 handle
+            canvas.fireEvent(mouseReleased(165.0, y));
+        });
+
+        assertThat(afterTheErase.get().breakpoints())
+                .extracting(ClipGainEnvelope.BreakpointDb::frameOffsetInClip)
+                .as("the Eraser deleted the point whose visible half it pressed")
+                .containsExactly(94_800L);
+        assertThat(track.getClips()).containsExactly(covered, onTop);
+        assertThat(covered.gainEnvelope().orElseThrow()).as("the covered clip's ride").isSameAs(afterTheErase.get());
+        assertThat(onTop.gainEnvelope().orElseThrow().breakpoints())
+                .extracting(ClipGainEnvelope.BreakpointDb::frameOffsetInClip)
+                .as("beat 0.125 of the top clip")
+                .containsExactly(3_000L);
+    }
+
     // ── Scissors tool (via mouse event dispatch) ─────────────────────────────
 
     @Test
@@ -1125,6 +1423,54 @@ class ClipInteractionControllerTest {
         // Undo restores both clips
         undoManager.undo();
         assertThat(track.getClips()).hasSize(2);
+    }
+
+    @Test
+    void glueOfASlippedHalfIsRefusedWithAReasonAndNoUndoEntry() throws Exception {
+        Track track = new Track("Track 1", TrackType.AUDIO);
+        AudioClip first = new AudioClip("Part A", 0.0, 4.0, "/audio/a.wav");
+        AudioClip slipped = new AudioClip("Part B", 4.0, 4.0, "/audio/a.wav");
+        slipped.setSourceOffsetBeats(5.0);
+        track.addClip(first);
+        track.addClip(slipped);
+        tracks.add(track);
+        activeTool = EditTool.GLUE;
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = new ArrangementCanvas();
+            canvas.setTracks(tracks);
+            new ClipInteractionController(canvas, createHost()).install();
+            canvas.fireEvent(mousePressed(160.0, 40.0));
+        });
+
+        assertThat(track.getClips()).containsExactly(first, slipped);
+        assertThat(undoManager.canUndo()).isFalse();
+        assertThat(lastStatusBarText).isEqualTo(ClipInteractionController.GLUE_NEEDS_SAME_AUDIO
+                + " " + ClipInteractionController.GLUE_SECOND_DOES_NOT_CONTINUE_FIRST);
+    }
+
+    @Test
+    void glueOfTwoUnloadedHalvesThatPlayDifferentGainsIsRefusedWithAReason() throws Exception {
+        Track track = new Track("Track 1", TrackType.AUDIO);
+        AudioClip first = new AudioClip("Part A", 0.0, 4.0, "/audio/a.wav");
+        first.setGainDb(-6.0);
+        AudioClip second = new AudioClip("Part B", 4.0, 4.0, "/audio/a.wav");
+        second.setSourceOffsetBeats(4.0);
+        track.addClip(first);
+        track.addClip(second);
+        tracks.add(track);
+        activeTool = EditTool.GLUE;
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = new ArrangementCanvas();
+            canvas.setTracks(tracks);
+            new ClipInteractionController(canvas, createHost()).install();
+            canvas.fireEvent(mousePressed(160.0, 40.0));
+        });
+
+        assertThat(track.getClips()).containsExactly(first, second);
+        assertThat(undoManager.canUndo()).isFalse();
+        assertThat(lastStatusBarText).isEqualTo(ClipInteractionController.GLUE_NEEDS_LOADED_AUDIO);
     }
 
     // ── Pointer tool (drag via mouse events) ─────────────────────────────────
@@ -2473,5 +2819,137 @@ class ClipInteractionControllerTest {
 
         assertThat(track.getClips()).hasSize(1);
         assertThat(track.getClips().getFirst()).isSameAs(clip2);
+    }
+
+    // ── A folded automation strip is read-only (342-R16) ─────────────────────
+
+    /** An audio track with an 8-beat clip at beat 0 and a pan lane whose one point is hard right at beat 2. */
+    private Track trackWithAPanPointAtBeat2() {
+        Track track = trackWithClip(new AudioClip("Vocal", 0.0, 8.0, null));
+        track.getAutomationData().getOrCreateLane(AutomationParameter.PAN).addPoint(new AutomationPoint(2.0, 1.0));
+        return track;
+    }
+
+    private ArrangementCanvas canvasShowingThePanLane(Track track) {
+        ArrangementCanvas canvas = new ArrangementCanvas();
+        canvas.setTracks(tracks);
+        canvas.toggleAutomationLane(track);
+        canvas.setAutomationParameter(track, AutomationParameter.PAN);
+        new ClipInteractionController(canvas, createHost()).install();
+        return canvas;
+    }
+
+    private static List<List<Double>> panPoints(Track track) {
+        return track.getAutomationData().getLane(AutomationParameter.PAN).getPoints().stream()
+                .map(point -> List.of(point.getTimeInBeats(), point.getValue())).toList();
+    }
+
+    @Test
+    void noToolOrButtonEditsThroughAFoldedAutomationStripAndAPointerClickLocates() throws Exception {
+        Track track = trackWithAPanPointAtBeat2();
+        AudioClip clip = track.getClips().getFirst();
+        List<List<Double>> before = panPoints(track);
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = canvasShowingThePanLane(track);
+            canvas.toggleAutomationFold(track);
+            double strip = canvas.automationLaneY(0) + 1.0;
+            for (EditTool tool : List.of(EditTool.PENCIL, EditTool.ERASER, EditTool.SCISSORS)) {
+                activeTool = tool;
+                canvas.fireEvent(mousePressed(80.0, strip));          // beat 2, on the hidden point
+                canvas.fireEvent(mouseReleased(80.0, strip));
+                canvas.fireEvent(mousePressed(240.0, strip));         // beat 6, no point
+                canvas.fireEvent(mouseReleased(240.0, strip));
+            }
+            activeTool = EditTool.POINTER;
+            canvas.fireEvent(mousePressedSecondary(80.0, strip));
+            canvas.fireEvent(mousePressed(80.0, strip));
+            canvas.fireEvent(mouseReleased(80.0, strip));
+        });
+
+        assertThat(panPoints(track)).as("the pan lane").isEqualTo(before);
+        assertThat(undoManager.canUndo()).as("no undo entry").isFalse();
+        assertThat(track.getClips()).as("no clip created, split or deleted").containsExactly(clip);
+        assertThat(clip.getDurationBeats()).isEqualTo(8.0);
+        assertThat(selectionModel.getSelectedClips()).as("nothing selected").isEmpty();
+        assertThat(seekedPosition).as("the Pointer click located the playhead").isEqualTo(2.0);
+    }
+
+    @Test
+    void aPointWhoseLaneIsFoldedMidDragReturnsToItsBeatAndValueWithNoUndoEntry() throws Exception {
+        Track track = trackWithAPanPointAtBeat2();
+        AutomationPoint point = track.getAutomationData().getLane(AutomationParameter.PAN).getPoints().getFirst();
+        AtomicReference<Double> beatWhileDragged = new AtomicReference<>();
+        activeTool = EditTool.POINTER;
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = canvasShowingThePanLane(track);
+            double laneY = canvas.automationLaneY(0);
+            double pointY = AutomationLaneRenderer.valueToY(1.0, AutomationParameter.PAN,
+                    laneY, AutomationLaneRenderer.AUTOMATION_LANE_HEIGHT);
+            canvas.fireEvent(mousePressed(80.0, pointY));
+            canvas.fireEvent(mouseDragged(160.0, laneY + 30.0));
+            beatWhileDragged.set(point.getTimeInBeats());
+            canvas.toggleAutomationFold(track);                       // Shift+F under the held mouse
+            canvas.fireEvent(mouseReleased(160.0, laneY + 30.0));
+        });
+
+        assertThat(beatWhileDragged.get()).as("premise: the drag moved the point").isEqualTo(4.0);
+        assertThat(point.getTimeInBeats()).isEqualTo(2.0);
+        assertThat(point.getValue()).isEqualTo(1.0);
+        assertThat(undoManager.canUndo()).as("no undo entry").isFalse();
+    }
+
+    // ── Pencil adds clips to audio tracks only (342-R20) ─────────────────────
+
+    @Test
+    void thePencilAddsNoClipToAMidiOrAnAuxTrackAndSaysWhy() throws Exception {
+        activeTool = EditTool.PENCIL;
+        Track keys = new Track("Keys", TrackType.MIDI);
+        Track reverb = new Track("Reverb", TrackType.AUX);
+        tracks.add(keys);
+        tracks.add(reverb);
+        AtomicReference<String> onTheMidiTrack = new AtomicReference<>();
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = new ArrangementCanvas();
+            canvas.setTracks(tracks);
+            new ClipInteractionController(canvas, createHost()).install();
+            canvas.fireEvent(mousePressed(160.0, canvas.computeLaneY(0) + 10.0));
+            onTheMidiTrack.set(lastStatusBarText);
+            canvas.fireEvent(mousePressed(160.0, canvas.computeLaneY(1) + 10.0));
+        });
+
+        assertThat(keys.getClips()).isEmpty();
+        assertThat(reverb.getClips()).isEmpty();
+        assertThat(undoManager.canUndo()).isFalse();
+        assertThat(onTheMidiTrack.get()).isEqualTo(
+                "Pencil adds clips to audio tracks only. Notes on a MIDI track come from MIDI recording.");
+        assertThat(lastStatusBarText).isEqualTo("Pencil adds clips to audio tracks only.");
+    }
+
+    // ── Slip stops where the attached audio ends (342-R18) ──────────────────
+
+    @Test
+    void aSlipOfAClipWithAttachedAudioStopsAtTheSourceEnd() throws Exception {
+        AudioClip clip = new AudioClip("Loop", 2.0, 4.0, null);
+        clip.setSourceOffsetBeats(2.0);
+        clip.setAudioData(new float[][] { new float[8 * 24_000] });   // 8 beats at 48 kHz and 120 BPM
+        trackWithClip(clip);
+        activeTool = EditTool.POINTER;
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = new ArrangementCanvas();
+            canvas.setTracks(tracks);
+            new ClipInteractionController(canvas, createHost()).install();
+            canvas.fireEvent(mousePressedCtrlAlt(200.0, 40.0));      // beat 5
+            canvas.fireEvent(mouseDraggedCtrlAlt(0.0, 40.0));        // content 5 beats left: offset 7 asked
+            canvas.fireEvent(mouseReleasedCtrlAlt(0.0, 40.0));
+        });
+
+        assertThat(clip.getSourceOffsetBeats()).as("the window ends with the source")
+                .isCloseTo(4.0, within(1e-9));
+        assertThat(clip.getStartBeat()).isEqualTo(2.0);
+        assertThat(clip.getDurationBeats()).isEqualTo(4.0);
     }
 }

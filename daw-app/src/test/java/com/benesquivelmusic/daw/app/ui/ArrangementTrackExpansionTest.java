@@ -76,6 +76,11 @@ class ArrangementTrackExpansionTest {
                 assertThat(canvas.takeLaneIndexAtY(0, top + 100)).isZero();
                 assertThat(canvas.automationLaneY(0)).isEqualTo(top + 180);
                 assertStripMatchesLane(view, 1, 100);
+
+                canvas.toggleAutomationFold(vocal);
+                view.settle();
+                assertThat(canvas.computeLaneY(1)).as("row 1 starts under the 3 px folded strip").isEqualTo(top + 183);
+                assertStripMatchesLane(view, 1, 100);
             }
             return null;
         });

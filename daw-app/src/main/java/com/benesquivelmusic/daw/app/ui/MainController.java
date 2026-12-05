@@ -20,6 +20,7 @@ import com.benesquivelmusic.daw.app.ui.help.QuickHelpBar;
 import com.benesquivelmusic.daw.app.ui.icons.DawIcon;
 import com.benesquivelmusic.daw.app.ui.icons.IconNode;
 import com.benesquivelmusic.daw.app.ui.marshal.FxDispatcher;
+import com.benesquivelmusic.daw.app.ui.peaks.PeakCache;
 import com.benesquivelmusic.daw.app.ui.vm.HistoryControlBinder;
 import com.benesquivelmusic.daw.app.ui.vm.HistoryVM;
 import com.benesquivelmusic.daw.app.ui.vm.ProjectVM;
@@ -499,6 +500,13 @@ public final class MainController {
     private com.benesquivelmusic.daw.app.ui.export.RenderQueueView renderQueueView;
 
     private ArrangementCanvas arrangementCanvas;
+    /**
+     * The window's one store of clip waveform peaks (342-R21), shared by the
+     * arrangement and the Editor; created on first use by {@link #peakCache()}.
+     */
+    private PeakCache peakCache;
+    /** Feeds the Editor's Audio Waveform panel from the focused clip (342-R7). */
+    private EditorWaveformFeed editorWaveformFeed;
     private ClipInteractionController clipInteractionController;
     private TimelineRuler timelineRuler;
     // ── Story 287 — dockable analyzer displays ──────────────────────────────
@@ -1125,6 +1133,18 @@ public final class MainController {
         transportBinder.bindTempoLabel(tempoLabel);
         transportBinder.bindTimeDisplay(timeDisplay);
         vmDisposers.add(transportBinder::dispose);
+        // Story 342 (342-R1) — the arrangement reads the tempo at paint; a tempo
+        // change re-windows every waveform and envelope even with no other repaint.
+        TransportVM tempoSource = transportVM;
+        javafx.beans.value.ChangeListener<Number> tempoRepaint = (_, _, _) -> repaintArrangementCanvas();
+        tempoSource.tempoProperty().addListener(tempoRepaint);
+        vmDisposers.add(() -> tempoSource.tempoProperty().removeListener(tempoRepaint));
+        // 342-R7 — change-driven, so the Editor's cursor survives the per-frame tick's retirement (story 347).
+        javafx.beans.value.ChangeListener<Number> editorCursor = (_, _, _) -> {
+            if (editorWaveformFeed != null) editorWaveformFeed.syncCursor();
+        };
+        tempoSource.playheadProperty().addListener(editorCursor);
+        vmDisposers.add(() -> tempoSource.playheadProperty().removeListener(editorCursor));
 
         // History (undo/redo) — §6.9; replaces updateUndoRedoState()'s button poke.
         // HistoryVM re-registers on the (swapped) undo manager, so the buttons stay
@@ -1680,6 +1700,9 @@ public final class MainController {
                     // Settings apply) and performFormatChangeReopen() (driver-
                     // originated format/buffer change), so the refresh covers every
                     // path that mutates the engine format.
+                    // Story 342 (342-R1, R15) — waveforms, envelopes and the SRC
+                    // badge follow the engine rate, read at paint.
+                    repaintArrangementCanvas();
                     engineBinder.refreshPerformanceMonitor();
                     // Story 338 — the device, the rate or the clock source may have changed.
                     if (clockStatusIndicator != null) {
@@ -1854,6 +1877,9 @@ public final class MainController {
         // Strip + disk scan + checkpoint listener BEFORE the lifecycle
         // controller, which now reports save status through the model.
         createSessionStatusStrip();
+        audioEngine.setPlaybackPreparationListener(PlaybackPreparationStatus.of(
+                audioEngine.getPlaybackConversionPreparer(), dispatcher(), projectOperationProgress,
+                statusBarLabel::setText, statusBarLabel::getText, windowNotifications::notify));
         createProjectLifecycleController();
         createExitCoordinator();
         createAnimationController();
@@ -1967,8 +1993,19 @@ public final class MainController {
         // installDockManager() so the LayoutManager.Host bridge has a
         // live DockManager to query / mutate.
         installLayoutManager();
+        EditorView sessionEditor = viewNavigationController.getEditorView();
+        if (sessionEditor != null && projectLifecycleController != null) {
+            editorWaveformFeed = new EditorWaveformFeed(new EditorWaveformFeed.Sources(
+                    sessionEditor, selectionModel::getClipFocus,
+                    () -> projectVM != null ? projectVM.getTracks() : List.of(), peakCache(),
+                    () -> arrangementCanvas != null ? arrangementCanvas.playbackRateHz() : 0.0,
+                    () -> arrangementCanvas != null ? arrangementCanvas.tempoBpm() : 0.0,
+                    () -> transportVM != null ? transportVM.getPlayhead() : 0.0,
+                    projectLifecycleController.openProjectAudio()::stateOf));
+        }
         selectionModel.setSelectionChangeListener(() -> {
             if (menuBarController != null) menuBarController.syncMenuState();
+            if (editorWaveformFeed != null) editorWaveformFeed.refresh();
         });
         // The scene's accelerators and contextual help. This listener fires
         // when DawApplication builds the scene, before the stage shows it, so
@@ -3028,12 +3065,10 @@ public final class MainController {
         // Story 333 — New creates its project's folder off the FX thread, after the UI was rebuilt for the
         // new project: the folder-dependent part of that rebuild follows once the folder exists.
         projectLifecycleController.setProjectFolderChangedHook(this::projectFolderChanged);
-        // Story 329 (D17) — a relink replaces a clip's audio, so the engine's
-        // cached sample-rate conversions of the old audio are dropped. The
-        // engine is built once, so its cache is captured once.
+        // A relink landing prepares its new audio once, after every clip of the source holds it
+        // (342-R109, 342-R115). The engine is built once, so it is captured once.
         if (audioEngine != null) {
-            projectLifecycleController.setClipConversionInvalidator(
-                    audioEngine.getSampleRateConversionCache()::invalidateForClip);
+            projectLifecycleController.setRelinkedAudioPreparer(audioEngine::preparePlaybackConversions);
         }
         // Story 329 (D15) — "Relink Missing Assets…" follows the open's report.
         // The owner lives as long as this controller: the listener is never removed.
@@ -3930,7 +3965,9 @@ public final class MainController {
                 // PR #989 review 5711460812 — the pills' Undo goes through the
                 // gated history door, and every clip edit reads the edit gate.
                 this::onUndo,
-                this::projectActionsAllowed));
+                this::projectActionsAllowed,
+                () -> arrangementCanvas != null
+                        ? arrangementCanvas.playbackRateHz() : project.getFormat().sampleRate()));
     }
 
     private void createRippleModeController() {
@@ -4580,6 +4617,13 @@ public final class MainController {
         tempoEditController.install();
     }
 
+    private PeakCache peakCache() {
+        if (peakCache == null) {
+            peakCache = PeakCache.onVirtualThreads(dispatcher());
+        }
+        return peakCache;
+    }
+
     private void createArrangementCanvas() {
         ArrangementCanvasFactory.Result result = ArrangementCanvasFactory.create(
                 arrangementContentPane,
@@ -4602,8 +4646,12 @@ public final class MainController {
                     @Override public void onTimeStretchClip() { MainController.this.onTimeStretchClip(); }
                     @Override public void onPitchShiftClip() { MainController.this.onPitchShiftClip(); }
                     @Override public boolean projectActionsAllowed() { return MainController.this.projectActionsAllowed(); }
+                    @Override public double playbackRateHz() {
+                        AudioFormat engineFormat = audioEngine != null ? audioEngine.getFormat() : null;
+                        return (engineFormat != null ? engineFormat : project.getFormat()).sampleRate();
+                    }
                 },
-                this::seekToPosition, viewNavigationController.arrangementNavigator());
+                this::seekToPosition, viewNavigationController.arrangementNavigator(), peakCache());
         arrangementCanvas = result.canvas();
         // Story 329 (D18) — each clip's body: its waveform, or Loading… while
         // the open's run still owes its source, or Offline.
@@ -6924,6 +6972,9 @@ public final class MainController {
      * so the added null-guard only short-circuits the pre-init window.</p>
      */
     private void repaintArrangementCanvas() {
+        // Every way audio reaches a track passes here; the sweep is cheap and returns at once.
+        if (audioEngine != null) audioEngine.preparePlaybackConversions();
+        if (editorWaveformFeed != null) editorWaveformFeed.refresh();
         if (arrangementCanvas == null || projectVM == null) return;
         arrangementCanvas.setTracks(projectVM.getTracks());
         arrangementMinimap.setTracks(projectVM.getTracks());

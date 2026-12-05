@@ -41,13 +41,20 @@ import java.util.logging.Logger;
 final class ClipInteractionController {
 
     private static final Logger LOG = Logger.getLogger(ClipInteractionController.class.getName());
+    static final String GLUE_NEEDS_SAME_AUDIO = "Glue needs two clips that continue the same audio.";
+    static final String GLUE_SECOND_DOES_NOT_CONTINUE_FIRST =
+            "The second clip does not start where the first clip's audio ends.";
+    static final String GLUE_NEEDS_LOADED_AUDIO =
+            "Glue needs these clips' audio: they play different gains and their audio is not loaded.";
+    static final String PENCIL_AUDIO_TRACKS_ONLY = "Pencil adds clips to audio tracks only.";
+    static final String PENCIL_MIDI_NOTES_FROM_RECORDING = "Notes on a MIDI track come from MIDI recording.";
 
     /**
      * How far, in pixels on either axis, the pointer may travel between press
-     * and release for the gesture to count as a click rather than a drag. Both
-     * paths that tell a click from a drag by pointer travel use it — the
-     * empty-space click (the rubber-band release) and the take-lane click —
-     * through {@link #isClick}, so the two apply the same travel test. A
+     * and release for the gesture to count as a click rather than a drag. The
+     * empty-space click (the rubber-band release) and the take-lane click use
+     * it through {@link #isClick}; the clip-edge trim applies it to the
+     * horizontal travel alone, since a trim moves only along the timeline. A
      * travel of exactly this many pixels is still a click.
      */
     static final double CLICK_SLOP_PX = 2.0;
@@ -78,7 +85,7 @@ final class ClipInteractionController {
      * @param updateStatusBar  writes a status-bar message
      * @param rippleMode       the live ripple mode
      * @param showNotification surfaces a notification (level, message)
-     * @param projectTempoBpm  project tempo in BPM (slip source-length math)
+     * @param projectTempoBpm  project tempo in BPM (trim and slip source-length math)
      * @param onTimeStretchClip opens the time-stretch dialog (story 042)
      * @param onPitchShiftClip  opens the pitch-shift dialog (story 042)
      * @param projectActionsAllowed the window's edit gate, read by the clip
@@ -87,6 +94,8 @@ final class ClipInteractionController {
      *                          event (PR #989 review 5711460812); the canvas's
      *                          pointer gestures are input events the window's
      *                          fence consumes while a close waits
+     * @param playbackRateHz    the rate playback runs at (the glue's
+     *                          envelope frames, trim and slip source length)
      * @param markProjectDirty  marks the live project dirty — for a change
      *                          that is not an undo entry and so escapes the
      *                          undo-history dirty path (a take audition that
@@ -110,6 +119,7 @@ final class ClipInteractionController {
                 Runnable onTimeStretchClip,
                 Runnable onPitchShiftClip,
                 BooleanSupplier projectActionsAllowed,
+                DoubleSupplier playbackRateHz,
                 Runnable markProjectDirty) {
     }
 
@@ -118,6 +128,7 @@ final class ClipInteractionController {
     private final ClipTrimHandler trimHandler;
     private final ClipFadeHandler fadeHandler;
     private final SlipToolHandler slipHandler;
+    private final ClipGainEnvelopeHandler gainEnvelopeHandler;
     private final Tooltip fadeTooltip = new Tooltip();
 
     // Drag state for pointer tool
@@ -141,10 +152,10 @@ final class ClipInteractionController {
     private double rubberBandAnchorX;
     private double rubberBandAnchorY;
 
-    // Pointer click-to-locate over a take lane: a seek-only gesture
-    private boolean takeLaneLocating;
-    private double takeLaneLocateAnchorX;
-    private double takeLaneLocateAnchorY;
+    // Pointer click-to-locate over a take lane or a folded automation strip: a seek-only gesture
+    private boolean subLaneLocating;
+    private double subLaneLocateAnchorX;
+    private double subLaneLocateAnchorY;
 
     /**
      * Identifies which edge of the time selection is being dragged for
@@ -194,7 +205,8 @@ final class ClipInteractionController {
                 deps.beatsPerBar(),
                 deps.refreshCanvas(),
                 canvas::trackIndexAtY,
-                canvas::computeLaneY));
+                canvas::computeLaneY,
+                this::sourceLengthBeats));
         this.fadeHandler = new ClipFadeHandler(new ClipFadeHandler.Deps(
                 deps.pixelsPerBeat(),
                 deps.scrollXBeats(),
@@ -209,10 +221,22 @@ final class ClipInteractionController {
         this.slipHandler = new SlipToolHandler(new SlipToolHandler.Deps(
                 deps.pixelsPerBeat(),
                 deps.undoManager(),
-                deps.projectTempoBpm(),
+                this::sourceLengthBeats,
                 deps.refreshCanvas(),
                 deps.showNotification(),
                 canvas::setSlipPreview));
+        this.gainEnvelopeHandler = new ClipGainEnvelopeHandler(new ClipGainEnvelopeHandler.Deps(
+                deps.pixelsPerBeat(),
+                deps.scrollXBeats(),
+                canvas::envelopeFramesPerBeat,
+                deps.tracks(),
+                deps.activeTool(),
+                deps.undoManager(),
+                deps.refreshCanvas(),
+                canvas::trackIndexAtY,
+                canvas::computeLaneY,
+                canvas::mainLaneHeight));
+        canvas.setGainEnvelopes(gainEnvelopeHandler::envelopeOf);
     }
 
     /**
@@ -241,6 +265,9 @@ final class ClipInteractionController {
      * Updates the cursor on the arrangement canvas based on the active tool.
      */
     void updateCursor() {
+        if (deps.activeTool().get() != EditTool.PENCIL) {
+            gainEnvelopeHandler.abandonDrag();
+        }
         Cursor cursor = switch (deps.activeTool().get()) {
             case POINTER -> Cursor.DEFAULT;
             case PENCIL -> Cursor.CROSSHAIR;
@@ -268,6 +295,12 @@ final class ClipInteractionController {
      */
     double beatAt(double x) {
         return x / deps.pixelsPerBeat().getAsDouble() + deps.scrollXBeats().getAsDouble();
+    }
+
+    /** Where the clip's source runs out, in beats, as playback reads it; {@code 0} when unknown (342-R18). */
+    private double sourceLengthBeats(AudioClip clip) {
+        return ClipSourceFrames.sourceLengthBeats(clip,
+                deps.playbackRateHz().getAsDouble(), deps.projectTempoBpm().getAsDouble());
     }
 
     /**
@@ -315,6 +348,38 @@ final class ClipInteractionController {
     private boolean isOverTakeLaneOutsideCompTool(int trackIndex, double y) {
         return deps.activeTool().get() != EditTool.COMP
                 && canvas.takeLaneIndexAtY(trackIndex, y) >= 0;
+    }
+
+    private boolean isOverFoldedAutomationStrip(int trackIndex, double y) {
+        return trackIndex >= 0 && canvas.isYInAutomationLane(y)
+                && canvas.editableAutomationLane(trackIndex).isEmpty();
+    }
+
+    /**
+     * Arms the seek-only click of a read-only sub-lane: the Pointer's
+     * primary click without Shift, as on empty space, where the rubber-band
+     * release never seeks under Shift.
+     */
+    private void armSubLaneLocate(MouseEvent event) {
+        if (deps.activeTool().get() == EditTool.POINTER && event.getButton() == MouseButton.PRIMARY
+                && !event.isShiftDown()) {
+            subLaneLocating = true;
+            subLaneLocateAnchorX = event.getX();
+            subLaneLocateAnchorY = event.getY();
+        }
+    }
+
+    private void restoreDraggedAutomationPoint() {
+        dragAutomationPoint.setTimeInBeats(dragAutomationOriginalBeat);
+        dragAutomationPoint.setValue(dragAutomationOriginalValue);
+        dragAutomationLane.sortPoints();
+    }
+
+    private void endAutomationDrag() {
+        dragAutomationPoint = null;
+        dragAutomationLane = null;
+        dragAutomationTrackIndex = -1;
+        updateCursor();
     }
 
     /**
@@ -391,18 +456,29 @@ final class ClipInteractionController {
         // does not carry into this one — it would otherwise take over this
         // gesture's release. The other gesture states are not reset here.
         cancelClipDragInProgress();
-        takeLaneLocating = false;
+        subLaneLocating = false;
+        gainEnvelopeHandler.abandonDrag();
         int trackIndex = trackIndexAt(event.getY());
         double beat = beatAt(event.getX());
+
+        // A folded automation lane is a 3 px summary of points the person
+        // cannot see: no tool edits through it, and the press never reaches
+        // the clip tools below. The Pointer's click still locates (342-R16).
+        if (isOverFoldedAutomationStrip(trackIndex, event.getY())) {
+            armSubLaneLocate(event);
+            event.consume();
+            return;
+        }
 
         // ── Automation lane interaction ─────────────────────────────────────
         if (trackIndex >= 0 && canvas.isYInAutomationLane(event.getY())) {
             Track track = deps.tracks().get().get(trackIndex);
             AutomationParameter param = canvas.getAutomationParameter(track);
-            if (param != null) {
+            Optional<ArrangementCanvas.AutomationLaneBounds> bounds = canvas.editableAutomationLane(trackIndex);
+            if (param != null && bounds.isPresent()) {
                 AutomationLane lane = track.getAutomationData().getLane(param);
-                double autoLaneY = canvas.automationLaneY(trackIndex);
-                double autoLaneH = AutomationLaneRenderer.AUTOMATION_LANE_HEIGHT;
+                double autoLaneY = bounds.get().top();
+                double autoLaneH = bounds.get().height();
 
                 AutomationPoint hitPoint = lane == null ? null
                         : AutomationLaneRenderer.hitTestBreakpoint(
@@ -463,17 +539,21 @@ final class ClipInteractionController {
         // full: empty space also seeks on a drag that covers no beats (a
         // purely vertical one), where a take lane seeks only on a click.
         if (isOverTakeLaneOutsideCompTool(trackIndex, event.getY())) {
-            if (deps.activeTool().get() == EditTool.POINTER && event.getButton() == MouseButton.PRIMARY
-                    && !event.isShiftDown()) {
-                takeLaneLocating = true;
-                takeLaneLocateAnchorX = event.getX();
-                takeLaneLocateAnchorY = event.getY();
-            }
+            armSubLaneLocate(event);
             event.consume();
             return;
         }
 
         // ── Normal clip interaction ──────────────────────────────────────────
+
+        // A gain point under the pointer wins over the fade, trim and clip
+        // gestures and menus (342-R10).
+        if (gainEnvelopeHandler.handlePress(event.getX(), event.getY(), event.getButton())) {
+            if (gainEnvelopeHandler.isDragging()) {
+                canvas.setCursor(Cursor.MOVE);
+            }
+            return;
+        }
 
         // Right-click on a fade handle → show curve type context menu
         if (event.getButton() == MouseButton.SECONDARY
@@ -545,7 +625,7 @@ final class ClipInteractionController {
         if (deps.activeTool().get() == EditTool.POINTER && trackIndex >= 0) {
             ClipTrimHandler.EdgeHit hit = trimHandler.hitTestEdge(event.getX(), event.getY());
             if (hit != null) {
-                trimHandler.beginTrim(hit.track(), hit.clip(), hit.edge());
+                trimHandler.beginTrim(hit.track(), hit.clip(), hit.edge(), event.getX());
                 canvas.setCursor(Cursor.H_RESIZE);
                 return;
             }
@@ -581,13 +661,20 @@ final class ClipInteractionController {
     }
 
     private void onMouseDragged(MouseEvent event) {
+        if (gainEnvelopeHandler.isDragging()) {
+            gainEnvelopeHandler.updateDrag(event.getX(), event.getY());
+            return;
+        }
+
         // Automation breakpoint dragging
         if (dragAutomationPoint != null && dragAutomationLane != null) {
             Track track = deps.tracks().get().get(dragAutomationTrackIndex);
             AutomationParameter param = canvas.getAutomationParameter(track);
-            if (param != null) {
-                double autoLaneY = canvas.automationLaneY(dragAutomationTrackIndex);
-                double autoLaneH = AutomationLaneRenderer.AUTOMATION_LANE_HEIGHT;
+            Optional<ArrangementCanvas.AutomationLaneBounds> bounds =
+                    canvas.editableAutomationLane(dragAutomationTrackIndex);
+            if (param != null && bounds.isPresent()) {
+                double autoLaneY = bounds.get().top();
+                double autoLaneH = bounds.get().height();
                 double newBeat = Math.max(0, beatAt(event.getX()));
                 double newValue = AutomationLaneRenderer.yToValue(
                         event.getY(), param, autoLaneY, autoLaneH);
@@ -597,6 +684,11 @@ final class ClipInteractionController {
                 dragAutomationPoint.setValue(newValue);
                 dragAutomationLane.sortPoints();
                 deps.refreshCanvas().run();
+            } else {
+                // The lane was hidden or folded under the drag: abandon it (342-R16).
+                restoreDraggedAutomationPoint();
+                deps.refreshCanvas().run();
+                endAutomationDrag();
             }
             return;
         }
@@ -657,13 +749,19 @@ final class ClipInteractionController {
         // Complete a take-lane click-to-locate: seek as an empty-space click
         // does, unless the pointer moved — a drag there does nothing — or the
         // tool changed under the gesture, which abandons it.
-        if (takeLaneLocating) {
-            takeLaneLocating = false;
+        if (subLaneLocating) {
+            subLaneLocating = false;
             if (deps.activeTool().get() == EditTool.POINTER
-                    && isClick(takeLaneLocateAnchorX, takeLaneLocateAnchorY, event.getX(), event.getY())) {
+                    && isClick(subLaneLocateAnchorX, subLaneLocateAnchorY, event.getX(), event.getY())) {
                 deps.seekToPosition().accept(snapBeat(beatAt(event.getX())));
                 deps.refreshCanvas().run();
             }
+            return;
+        }
+
+        if (gainEnvelopeHandler.isDragging()) {
+            gainEnvelopeHandler.completeDrag(event.getX(), event.getY());
+            updateCursor();
             return;
         }
 
@@ -671,9 +769,11 @@ final class ClipInteractionController {
         if (dragAutomationPoint != null && dragAutomationLane != null) {
             Track track = deps.tracks().get().get(dragAutomationTrackIndex);
             AutomationParameter param = canvas.getAutomationParameter(track);
-            if (param != null) {
-                double autoLaneY = canvas.automationLaneY(dragAutomationTrackIndex);
-                double autoLaneH = AutomationLaneRenderer.AUTOMATION_LANE_HEIGHT;
+            Optional<ArrangementCanvas.AutomationLaneBounds> bounds =
+                    canvas.editableAutomationLane(dragAutomationTrackIndex);
+            if (param != null && bounds.isPresent()) {
+                double autoLaneY = bounds.get().top();
+                double autoLaneH = bounds.get().height();
                 double newBeat = Math.max(0, beatAt(event.getX()));
                 double newValue = AutomationLaneRenderer.yToValue(
                         event.getY(), param, autoLaneY, autoLaneH);
@@ -681,26 +781,19 @@ final class ClipInteractionController {
                         Math.min(param.getMaxValue(), newValue));
                 // Restore original position so MoveAutomationPointAction can
                 // capture the correct before/after state
-                dragAutomationPoint.setTimeInBeats(dragAutomationOriginalBeat);
-                dragAutomationPoint.setValue(dragAutomationOriginalValue);
-                dragAutomationLane.sortPoints();
+                restoreDraggedAutomationPoint();
                 deps.undoManager().get().execute(new MoveAutomationPointAction(
                         dragAutomationLane, dragAutomationPoint,
                         newBeat, newValue));
                 deps.refreshCanvas().run();
             } else {
-                // Lane collapsed or parameter cleared mid-drag — restore
+                // Lane hidden, folded or parameter cleared mid-drag — restore
                 // the point to its original position to avoid leaving it
                 // stranded at the preview position with no undo action.
-                dragAutomationPoint.setTimeInBeats(dragAutomationOriginalBeat);
-                dragAutomationPoint.setValue(dragAutomationOriginalValue);
-                dragAutomationLane.sortPoints();
+                restoreDraggedAutomationPoint();
                 deps.refreshCanvas().run();
             }
-            dragAutomationPoint = null;
-            dragAutomationLane = null;
-            dragAutomationTrackIndex = -1;
-            updateCursor();
+            endAutomationDrag();
             return;
         }
 
@@ -894,7 +987,9 @@ final class ClipInteractionController {
     }
 
     private void onMouseMoved(MouseEvent event) {
-        if (isOverTakeLaneOutsideCompTool(trackIndexAt(event.getY()), event.getY())) {
+        int trackIndex = trackIndexAt(event.getY());
+        if (isOverTakeLaneOutsideCompTool(trackIndex, event.getY())
+                || isOverFoldedAutomationStrip(trackIndex, event.getY())) {
             // No handle or clip a press could act on (see onMousePressed):
             // the default cursor, not the tool's, which would promise one.
             Tooltip.uninstall(canvas, fadeTooltip);
@@ -1087,6 +1182,16 @@ final class ClipInteractionController {
     }
 
     private void handlePencilPress(Track track, double beat) {
+        // A clip drawn where no audio can ever play it would be false (342-R20).
+        String refusal = switch (track.getType()) {
+            case AUDIO, BED_CHANNEL, AUDIO_OBJECT -> null;
+            case MIDI -> PENCIL_AUDIO_TRACKS_ONLY + " " + PENCIL_MIDI_NOTES_FROM_RECORDING;
+            case AUX, MASTER, FOLDER, REFERENCE -> PENCIL_AUDIO_TRACKS_ONLY;
+        };
+        if (refusal != null) {
+            deps.updateStatusBar().accept(refusal);
+            return;
+        }
         // Only create a clip if there's no existing clip at this position
         if (clipAt(track, beat) != null) {
             return;
@@ -1150,7 +1255,22 @@ final class ClipInteractionController {
             double tolerance = 0.5; // half a beat
             if (Math.abs(beat - boundary) <= tolerance
                     && Math.abs(boundary - right.getStartBeat()) < 0.001) {
-                deps.undoManager().get().execute(new GlueClipsAction(track, left, right));
+                if (!GlueClipsAction.sharesSource(left, right)) {
+                    deps.updateStatusBar().accept(GLUE_NEEDS_SAME_AUDIO);
+                    return;
+                }
+                if (!GlueClipsAction.continuesSource(left, right)) {
+                    deps.updateStatusBar().accept(GLUE_NEEDS_SAME_AUDIO + " " + GLUE_SECOND_DOES_NOT_CONTINUE_FIRST);
+                    return;
+                }
+                double playbackRateHz = deps.playbackRateHz().getAsDouble();
+                double tempoBpm = deps.projectTempoBpm().getAsDouble();
+                if (!GlueClipsAction.gainJunctionIsKnown(left, right, playbackRateHz, tempoBpm)) {
+                    deps.updateStatusBar().accept(GLUE_NEEDS_LOADED_AUDIO);
+                    return;
+                }
+                deps.undoManager().get().execute(new GlueClipsAction(track, left, right,
+                        playbackRateHz, tempoBpm));
                 deps.refreshCanvas().run();
                 LOG.fine(() -> "Glue: merged clips '" + left.getName()
                         + "' and '" + right.getName() + "'");

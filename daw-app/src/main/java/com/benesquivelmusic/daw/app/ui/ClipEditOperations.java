@@ -23,12 +23,20 @@ final class ClipEditOperations {
 
     /**
      * The result of a clip-editing operation, capturing the clips that were
-     * removed from and added to the track so the operation can be undone.
+     * removed from and added to the track so the operation can be undone and
+     * redone, and for each added clip, at the same index, the clip it was
+     * made from: for a remnant or a trimmed copy the removed clip it was cut
+     * from, for a pasted copy the clip it duplicates.
      */
-    record Result(List<AudioClip> removedClips, List<AudioClip> addedClips) {
+    record Result(List<AudioClip> removedClips, List<AudioClip> addedClips, List<AudioClip> addedOrigins) {
         Result {
             removedClips = List.copyOf(removedClips);
             addedClips = List.copyOf(addedClips);
+            addedOrigins = List.copyOf(addedOrigins);
+            if (addedOrigins.size() != addedClips.size()) {
+                throw new IllegalArgumentException("one origin per added clip: "
+                        + addedOrigins.size() + " origins for " + addedClips.size() + " added clips");
+            }
         }
 
         /**
@@ -40,6 +48,32 @@ final class ClipEditOperations {
         void undo(Track track) {
             for (AudioClip clip : addedClips) track.removeClip(clip);
             for (AudioClip clip : removedClips) track.addClip(clip);
+        }
+
+        /**
+         * Applies the operation again with the clips it made the first time,
+         * so an edit redone after it still lands on clips that play. Each
+         * added clip first {@linkplain AudioClip#takeSourceFrom takes the
+         * source} of the clip it was made from as that clip is now, so a
+         * relink while the operation was undone reaches it too. Changes
+         * nothing when a clip it removed is no longer on the track — a
+         * recompile between the undo and the redo replaced it.
+         *
+         * @return whether the operation was applied again
+         */
+        boolean redo(Track track) {
+            for (AudioClip clip : removedClips) {
+                if (!track.getClips().contains(clip)) {
+                    return false;
+                }
+            }
+            for (AudioClip clip : removedClips) track.removeClip(clip);
+            for (int i = 0; i < addedClips.size(); i++) {
+                AudioClip clip = addedClips.get(i);
+                clip.takeSourceFrom(addedOrigins.get(i));
+                track.addClip(clip);
+            }
+            return true;
         }
     }
 
@@ -91,6 +125,7 @@ final class ClipEditOperations {
 
         List<AudioClip> removedClips = new ArrayList<>();
         List<AudioClip> addedClips = new ArrayList<>();
+        List<AudioClip> addedOrigins = new ArrayList<>();
 
         // Compute the combined paste span across all entries
         double pasteEnd = playhead;
@@ -113,22 +148,26 @@ final class ClipEditOperations {
                     AudioClip before = clip.trimmedCopy(clipStart, playhead);
                     track.addClip(before);
                     addedClips.add(before);
+                    addedOrigins.add(clip);
                 }
                 if (clipEnd > pasteEnd) {
                     AudioClip after = clip.trimmedCopy(pasteEnd, clipEnd);
                     track.addClip(after);
                     addedClips.add(after);
+                    addedOrigins.add(clip);
                 }
             }
         }
 
         // Add all pasted clips
-        for (AudioClip pasted : pastedDuplicates) {
+        for (int i = 0; i < pastedDuplicates.size(); i++) {
+            AudioClip pasted = pastedDuplicates.get(i);
             track.addClip(pasted);
             addedClips.add(pasted);
+            addedOrigins.add(clipsToPaste.get(i));
         }
 
-        return new Result(removedClips, addedClips);
+        return new Result(removedClips, addedClips, addedOrigins);
     }
 
     /**
@@ -197,6 +236,7 @@ final class ClipEditOperations {
 
         List<AudioClip> removedClips = new ArrayList<>();
         List<AudioClip> addedClips = new ArrayList<>();
+        List<AudioClip> addedOrigins = new ArrayList<>();
 
         for (AudioClip clip : new ArrayList<>(track.getClips())) {
             double clipStart = clip.getStartBeat();
@@ -214,10 +254,11 @@ final class ClipEditOperations {
                 removedClips.add(clip);
                 track.addClip(trimmed);
                 addedClips.add(trimmed);
+                addedOrigins.add(clip);
             }
             // Fully inside — keep as-is
         }
 
-        return new Result(removedClips, addedClips);
+        return new Result(removedClips, addedClips, addedOrigins);
     }
 }

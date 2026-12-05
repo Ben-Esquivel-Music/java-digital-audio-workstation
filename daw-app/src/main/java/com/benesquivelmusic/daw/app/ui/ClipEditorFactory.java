@@ -25,9 +25,10 @@ import java.util.Objects;
  * <p>The factory dispatches on the {@link Clip} runtime type:</p>
  *
  * <ul>
- *   <li>{@link AudioClip} → a fresh {@link AudioEditorView} with the
- *       owning track wired in via {@code setSelectedTrack(...)} so the
- *       Trim / Fade In / Fade Out handles enable themselves.</li>
+ *   <li>{@link AudioClip} → a fresh {@link AudioEditorView} showing the
+ *       clip and its owning track via {@code showClip(...)}, so it names
+ *       the clip and the Trim / Fade In / Fade Out handles enable
+ *       themselves.</li>
  *   <li>{@link MidiClip} → a fresh {@link MidiEditorView} populated via
  *       {@code loadFromMidiClip(midiClip)} so the piano roll renders the
  *       clip's notes.</li>
@@ -66,10 +67,10 @@ public final class ClipEditorFactory {
     public static Node buildEditor(Clip clip, Track owningTrack) {
         Objects.requireNonNull(clip, "clip must not be null");
         return switch (clip) {
-            case AudioClip ignored -> {
+            case AudioClip audio -> {
                 AudioEditorView view = new AudioEditorView();
                 if (owningTrack != null) {
-                    view.setSelectedTrack(owningTrack);
+                    view.showClip(owningTrack, audio);
                 }
                 yield view;
             }

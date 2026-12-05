@@ -5,12 +5,12 @@ import com.benesquivelmusic.daw.core.midi.MidiClip;
 import com.benesquivelmusic.daw.core.project.edit.SlipEditService;
 import com.benesquivelmusic.daw.core.track.Track;
 import com.benesquivelmusic.daw.core.undo.UndoManager;
-import com.benesquivelmusic.daw.sdk.audio.SourceRateMetadata;
 
 import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.DoubleSupplier;
 import java.util.function.Supplier;
+import java.util.function.ToDoubleFunction;
 import java.util.logging.Logger;
 
 /**
@@ -53,14 +53,16 @@ final class SlipToolHandler {
      *
      * @param pixelsPerBeat    current horizontal zoom in pixels per beat
      * @param undoManager      the live undo manager
-     * @param projectTempoBpm  current project tempo in BPM (slip source-length math)
+     * @param sourceLengthBeats the length of a clip's source in beats as
+     *                         playback reads it, {@code 0} when unknown (then
+     *                         {@link SlipEditService} leaves the window unbounded)
      * @param refreshCanvas    requests a canvas repaint
      * @param showNotification surfaces a notification (level, message)
      * @param setSlipPreview   updates the canvas slip-preview overlay
      */
     record Deps(DoubleSupplier pixelsPerBeat,
                 Supplier<UndoManager> undoManager,
-                DoubleSupplier projectTempoBpm,
+                ToDoubleFunction<AudioClip> sourceLengthBeats,
                 Runnable refreshCanvas,
                 BiConsumer<NotificationLevel, String> showNotification,
                 SlipPreview setSlipPreview) {
@@ -129,7 +131,7 @@ final class SlipToolHandler {
 
         switch (kind) {
             case AUDIO -> {
-                double sourceLengthBeats = sourceLengthBeatsFor(audioClip);
+                double sourceLengthBeats = deps.sourceLengthBeats().applyAsDouble(audioClip);
                 SlipEditService.SlipResult result = SlipEditService.buildAudioSlip(
                         audioClipTrack, audioClip, requestedOffsetDelta, sourceLengthBeats);
                 // Preview delta is expressed as the visible (content) direction:
@@ -159,7 +161,7 @@ final class SlipToolHandler {
 
         switch (kind) {
             case AUDIO -> {
-                double sourceLengthBeats = sourceLengthBeatsFor(audioClip);
+                double sourceLengthBeats = deps.sourceLengthBeats().applyAsDouble(audioClip);
                 SlipEditService.SlipResult result = SlipEditService.buildAudioSlip(
                         audioClipTrack, audioClip, -beatDelta, sourceLengthBeats);
                 if (result.hasAction()) {
@@ -218,32 +220,5 @@ final class SlipToolHandler {
      */
     private static int columnsForBeatDelta(double beatDelta) {
         return (int) Math.round(beatDelta / EditorView.BEATS_PER_COLUMN);
-    }
-
-    /**
-     * Computes the audio clip's total source length in beats from its native
-     * rate metadata and the project tempo. Returns {@code 0.0} when the
-     * length is unknown (no in-memory data and no metadata) so
-     * {@link SlipEditService#buildAudioSlip} treats the upper bound as
-     * unbounded.
-     */
-    private double sourceLengthBeatsFor(AudioClip clip) {
-        double bpm = deps.projectTempoBpm().getAsDouble();
-        if (bpm <= 0) {
-            return 0.0;
-        }
-        SourceRateMetadata meta = clip.getSourceRateMetadata();
-        if (meta != null && meta.framesPerChannel() > 0 && meta.nativeRateHz() > 0) {
-            double seconds = (double) meta.framesPerChannel() / meta.nativeRateHz();
-            return seconds * (bpm / 60.0);
-        }
-        float[][] data = clip.getAudioData();
-        if (data != null && data.length > 0 && data[0] != null && data[0].length > 0) {
-            // When no rate metadata is present, fall back to the session
-            // sample rate — the render pipeline treats native-rate-absent as
-            // session-rate, so this matches the playback assumption.
-            return 0.0; // conservative: treat as unbounded when rate unknown
-        }
-        return 0.0;
     }
 }

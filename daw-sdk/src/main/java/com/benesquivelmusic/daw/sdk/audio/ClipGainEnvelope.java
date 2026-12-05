@@ -211,6 +211,103 @@ public record ClipGainEnvelope(List<BreakpointDb> breakpoints) {
     }
 
     /**
+     * Fills a caller-supplied scratch buffer with linear amplitude gains for
+     * a clip whose audio is read at {@code readerRateHz} from a conversion of
+     * its native buffer at {@code nativeRateHz}, whose frames the breakpoints
+     * name. {@code gains[f]} is the gain at native frame
+     * {@code Math.round((startFrame + f) * (double) nativeRateHz / readerRateHz)},
+     * the very {@code float} that {@code (float) linearAtFrame} of that frame
+     * gives.
+     *
+     * <p>One binary search, then a cursor that only moves forward: the
+     * native frames never decrease, though they repeat when the native rate
+     * is below the reader's and skip points when it is above. No allocation
+     * and no lock on valid arguments.</p>
+     *
+     * @param startFrame   the frame of {@code gains[0]} in the buffer read at
+     *                     {@code readerRateHz}
+     * @param gains        the caller-owned buffer to fill; only indices
+     *                     {@code [0, count)} are written
+     * @param count        the number of gains to write (must be {@code >= 0}
+     *                     and {@code <= gains.length})
+     * @param nativeRateHz the rate of the clip's native buffer, in Hz (positive)
+     * @param readerRateHz the rate the clip is read at, in Hz (positive)
+     * @throws IllegalArgumentException if {@code count} is out of range or a
+     *                                  rate is not positive
+     */
+    public void fillLinearGains(long startFrame, float[] gains, int count, int nativeRateHz, int readerRateHz) {
+        Objects.requireNonNull(gains, "gains must not be null");
+        if (count < 0 || count > gains.length) {
+            throw new IllegalArgumentException("invalid count: " + count);
+        }
+        if (nativeRateHz <= 0 || readerRateHz <= 0) {
+            throw new IllegalArgumentException(
+                    "rates must be positive: native " + nativeRateHz + ", reader " + readerRateHz);
+        }
+        if (count == 0) {
+            return;
+        }
+
+        int size = breakpoints.size();
+        BreakpointDb first = breakpoints.getFirst();
+        BreakpointDb last = breakpoints.getLast();
+        long firstOffset = first.frameOffsetInClip();
+        long lastOffset = last.frameOffsetInClip();
+        double firstLin = Math.pow(10.0, first.dbGain() / 20.0);
+        double lastLin = Math.pow(10.0, last.dbGain() / 20.0);
+
+        // Seeded with the first native frame, not startFrame: below the
+        // native rate startFrame lies past it, and the cursor cannot go back.
+        long firstNativeFrame = Math.round(startFrame * (double) nativeRateHz / readerRateHz);
+        int i = 0;
+        if (size >= 2 && firstNativeFrame > firstOffset) {
+            int lo = 0;
+            int hi = size - 1;
+            while (lo + 1 < hi) {
+                int mid = (lo + hi) >>> 1;
+                if (breakpoints.get(mid).frameOffsetInClip() <= firstNativeFrame) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            i = lo;
+        }
+
+        for (int f = 0; f < count; f++) {
+            // Per frame, multiply then divide, exactly as linearAtFrame's
+            // callers did: a hoisted ratio or a running sum rounds differently.
+            long frame = Math.round((startFrame + f) * (double) nativeRateHz / readerRateHz);
+
+            if (frame <= firstOffset) {
+                gains[f] = (float) firstLin;
+                continue;
+            }
+            if (frame >= lastOffset) {
+                gains[f] = (float) lastLin;
+                continue;
+            }
+
+            while (i + 1 < size - 1
+                    && breakpoints.get(i + 1).frameOffsetInClip() <= frame) {
+                i++;
+            }
+
+            BreakpointDb a = breakpoints.get(i);
+            BreakpointDb b = breakpoints.get(i + 1);
+            long span = b.frameOffsetInClip() - a.frameOffsetInClip();
+            if (span <= 0L) {
+                gains[f] = (float) Math.pow(10.0, b.dbGain() / 20.0);
+                continue;
+            }
+            double t = (double) (frame - a.frameOffsetInClip()) / (double) span;
+            double w = a.curve().weight(t);
+            double db = a.dbGain() + (b.dbGain() - a.dbGain()) * w;
+            gains[f] = (float) Math.pow(10.0, db / 20.0);
+        }
+    }
+
+    /**
      * Returns a copy of this envelope with the given breakpoint added
      * (or replacing any existing breakpoint at the same frame offset).
      *

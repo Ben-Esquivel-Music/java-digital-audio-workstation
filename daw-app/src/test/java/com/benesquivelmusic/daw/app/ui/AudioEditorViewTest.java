@@ -162,25 +162,40 @@ class AudioEditorViewTest {
     void audioHandleButtonsShouldBeEnabledForAudioTrackWithClip() throws Exception {
         AudioEditorView view = createOnFxThread();
         Track audioTrack = new Track("Vocals", TrackType.AUDIO);
-        audioTrack.addClip(new AudioClip("Take 1", 0.0, 8.0, "/audio/take1.wav"));
+        AudioClip take = new AudioClip("Take 1", 0.0, 8.0, "/audio/take1.wav");
+        audioTrack.addClip(take);
 
-        runOnFxThread(() -> view.setSelectedTrack(audioTrack));
+        runOnFxThread(() -> view.showClip(audioTrack, take));
 
         assertThat(view.getTrimButton().isDisabled()).isFalse();
         assertThat(view.getFadeInButton().isDisabled()).isFalse();
         assertThat(view.getFadeOutButton().isDisabled()).isFalse();
+        assertThat(view.getClipNameLabel().getText()).as("the panel names the clip it shows").isEqualTo("Take 1");
+    }
+
+    @Test
+    void aTrackWithoutAShownClipLeavesTheHandlesDisabled() throws Exception {
+        AudioEditorView view = createOnFxThread();
+        Track audioTrack = new Track("Vocals", TrackType.AUDIO);
+        audioTrack.addClip(new AudioClip("Take 1", 0.0, 8.0, null));
+
+        runOnFxThread(() -> view.setSelectedTrack(audioTrack));
+
+        assertThat(view.getTrimButton().isDisabled()).as("the handles act on a shown clip only").isTrue();
+        assertThat(view.getClipNameLabel().getText()).isEmpty();
     }
 
     @Test
     void audioHandleButtonsShouldDisableWhenTrackCleared() throws Exception {
         AudioEditorView view = createOnFxThread();
         Track audioTrack = new Track("Vocals", TrackType.AUDIO);
-        audioTrack.addClip(new AudioClip("Take 1", 0.0, 8.0, null));
+        AudioClip take = new AudioClip("Take 1", 0.0, 8.0, null);
+        audioTrack.addClip(take);
 
-        runOnFxThread(() -> view.setSelectedTrack(audioTrack));
+        runOnFxThread(() -> view.showClip(audioTrack, take));
         assertThat(view.getTrimButton().isDisabled()).isFalse();
 
-        runOnFxThread(() -> view.setSelectedTrack(null));
+        runOnFxThread(() -> view.showClip(null, null));
 
         assertThat(view.getTrimButton().isDisabled()).isTrue();
         assertThat(view.getFadeInButton().isDisabled()).isTrue();
@@ -193,10 +208,11 @@ class AudioEditorViewTest {
     void trimButtonShouldFireCallback() throws Exception {
         AudioEditorView view = createOnFxThread();
         Track audioTrack = new Track("Vocals", TrackType.AUDIO);
-        audioTrack.addClip(new AudioClip("Take 1", 0.0, 8.0, null));
+        AudioClip take = new AudioClip("Take 1", 0.0, 8.0, null);
+        audioTrack.addClip(take);
         AtomicReference<Boolean> trimFired = new AtomicReference<>(false);
 
-        runOnFxThread(() -> view.setSelectedTrack(audioTrack));
+        runOnFxThread(() -> view.showClip(audioTrack, take));
         runOnFxThread(() -> {
             view.setOnTrimAction(() -> trimFired.set(true));
             view.getTrimButton().fire();
@@ -209,10 +225,11 @@ class AudioEditorViewTest {
     void fadeInButtonShouldFireCallback() throws Exception {
         AudioEditorView view = createOnFxThread();
         Track audioTrack = new Track("Vocals", TrackType.AUDIO);
-        audioTrack.addClip(new AudioClip("Take 1", 0.0, 8.0, null));
+        AudioClip take = new AudioClip("Take 1", 0.0, 8.0, null);
+        audioTrack.addClip(take);
         AtomicReference<Boolean> fadeInFired = new AtomicReference<>(false);
 
-        runOnFxThread(() -> view.setSelectedTrack(audioTrack));
+        runOnFxThread(() -> view.showClip(audioTrack, take));
         runOnFxThread(() -> {
             view.setOnFadeInAction(() -> fadeInFired.set(true));
             view.getFadeInButton().fire();
@@ -225,10 +242,11 @@ class AudioEditorViewTest {
     void fadeOutButtonShouldFireCallback() throws Exception {
         AudioEditorView view = createOnFxThread();
         Track audioTrack = new Track("Vocals", TrackType.AUDIO);
-        audioTrack.addClip(new AudioClip("Take 1", 0.0, 8.0, null));
+        AudioClip take = new AudioClip("Take 1", 0.0, 8.0, null);
+        audioTrack.addClip(take);
         AtomicReference<Boolean> fadeOutFired = new AtomicReference<>(false);
 
-        runOnFxThread(() -> view.setSelectedTrack(audioTrack));
+        runOnFxThread(() -> view.showClip(audioTrack, take));
         runOnFxThread(() -> {
             view.setOnFadeOutAction(() -> fadeOutFired.set(true));
             view.getFadeOutButton().fire();
