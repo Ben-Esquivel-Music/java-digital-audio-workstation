@@ -1236,6 +1236,120 @@ class ClipInteractionControllerTest {
         assertThat(undoManager.canUndo()).as("no undo entry").isFalse();
     }
 
+    @Test
+    void aPointGrabbedOffItsCentreStillReachesBothEndsOfTheRange() throws Exception {
+        AudioClip clip = new AudioClip("Vocal", 0.0, 8.0, null);
+        trackWithClip(clip);
+        clip.setGainEnvelope(flatAtBeats1And4And7());
+        activeTool = EditTool.PENCIL;
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = gainEditingCanvas();
+            double centre = gainY(canvas, 0.0);
+            canvas.fireEvent(mousePressed(40.0, centre + 5.0));          // below the point at beat 1
+            canvas.fireEvent(mouseDragged(40.0, centre + 1_000.0));      // far below the lane
+            canvas.fireEvent(mouseReleased(40.0, centre + 1_000.0));
+            canvas.fireEvent(mousePressed(280.0, centre - 5.0));         // above the point at beat 7
+            canvas.fireEvent(mouseDragged(280.0, centre - 1_000.0));     // far above the lane
+            canvas.fireEvent(mouseReleased(280.0, centre - 1_000.0));
+        });
+
+        List<ClipGainEnvelope.BreakpointDb> points = clip.gainEnvelope().orElseThrow().breakpoints();
+        assertThat(points.get(0).dbGain()).isEqualTo(ClipGainEnvelopeRenderer.MIN_DB);
+        assertThat(points.get(2).dbGain()).isEqualTo(ClipGainEnvelopeRenderer.MAX_DB);
+    }
+
+    /** Beats 0 to 8 and 4 to 12 on one track: the second, added later, is drawn over beats 4 to 8. */
+    private static AudioClip coveredClip() {
+        return new AudioClip("Verse", 0.0, 8.0, null);
+    }
+
+    private static AudioClip clipDrawnOnTop() {
+        return new AudioClip("Chorus", 4.0, 8.0, null);
+    }
+
+    @Test
+    void aPencilClickWhereTwoClipsOverlapAddsThePointToTheClipDrawnOnTop() throws Exception {
+        AudioClip covered = coveredClip();
+        AudioClip onTop = clipDrawnOnTop();
+        trackWithClip(covered).addClip(onTop);
+        activeTool = EditTool.PENCIL;
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = gainEditingCanvas();
+            canvas.fireEvent(mousePressed(240.0, gainY(canvas, 0.0)));   // beat 6
+            canvas.fireEvent(mouseReleased(240.0, gainY(canvas, 0.0)));
+        });
+
+        assertThat(onTop.gainEnvelope().orElseThrow().breakpoints())
+                .extracting(ClipGainEnvelope.BreakpointDb::frameOffsetInClip)
+                .as("beat 2 of the top clip")
+                .containsExactly(48_000L);
+        assertThat(covered.gainEnvelope()).isEmpty();
+    }
+
+    @Test
+    void aCoveredClipsPointUnderTheTopClipCannotBeGrabbedWhileTheTopClipsPointsStayEditable() throws Exception {
+        AudioClip covered = coveredClip();
+        ClipGainEnvelope coveredRide = new ClipGainEnvelope(List.of(
+                new ClipGainEnvelope.BreakpointDb(144_000L, 0.0, CurveShape.LINEAR)));      // beat 6
+        covered.setGainEnvelope(coveredRide);
+        AudioClip onTop = clipDrawnOnTop();
+        onTop.setGainEnvelope(new ClipGainEnvelope(List.of(
+                new ClipGainEnvelope.BreakpointDb(24_000L, 0.0, CurveShape.LINEAR),         // beat 5
+                new ClipGainEnvelope.BreakpointDb(72_000L, 0.0, CurveShape.LINEAR))));      // beat 7
+        trackWithClip(covered).addClip(onTop);
+        activeTool = EditTool.PENCIL;
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = gainEditingCanvas();
+            canvas.fireEvent(mousePressedSecondary(280.0, gainY(canvas, 0.0)));   // the top clip's point at beat 7
+            canvas.fireEvent(mousePressed(240.0, gainY(canvas, 0.0)));            // the covered clip's point
+            canvas.fireEvent(mouseDragged(240.0, gainY(canvas, -12.0)));
+            canvas.fireEvent(mouseReleased(240.0, gainY(canvas, -12.0)));
+        });
+
+        assertThat(covered.gainEnvelope().orElseThrow()).as("the covered clip's ride").isSameAs(coveredRide);
+        assertThat(onTop.gainEnvelope().orElseThrow().breakpoints())
+                .extracting(ClipGainEnvelope.BreakpointDb::frameOffsetInClip)
+                .as("the right-click deleted beat 7; the press added beat 6 on the top clip")
+                .containsExactly(24_000L, 48_000L);
+    }
+
+    @Test
+    void atTheTopClipsEdgeAHandleCanBeHitOnlyOnItsVisibleHalf() throws Exception {
+        AudioClip covered = coveredClip();
+        covered.setGainEnvelope(new ClipGainEnvelope(List.of(
+                new ClipGainEnvelope.BreakpointDb(94_800L, 0.0, CurveShape.LINEAR),         // beat 3.95, x 158
+                new ClipGainEnvelope.BreakpointDb(96_060L, 0.0, CurveShape.LINEAR))));      // beat 4.0025, x 160.1
+        AudioClip onTop = clipDrawnOnTop();
+        Track track = trackWithClip(covered);
+        track.addClip(onTop);
+        activeTool = EditTool.ERASER;
+        AtomicReference<ClipGainEnvelope> afterTheErase = new AtomicReference<>();
+
+        runOnFxThread(() -> {
+            ArrangementCanvas canvas = gainEditingCanvas();
+            double y = gainY(canvas, 0.0);
+            canvas.fireEvent(mousePressed(159.5, y));      // left of beat 4: the visible half of the x 160.1 handle
+            afterTheErase.set(covered.gainEnvelope().orElseThrow());
+            activeTool = EditTool.PENCIL;
+            canvas.fireEvent(mousePressed(165.0, y));      // on the top clip, 7 px right of the x 158 handle
+            canvas.fireEvent(mouseReleased(165.0, y));
+        });
+
+        assertThat(afterTheErase.get().breakpoints())
+                .extracting(ClipGainEnvelope.BreakpointDb::frameOffsetInClip)
+                .as("the Eraser deleted the point whose visible half it pressed")
+                .containsExactly(94_800L);
+        assertThat(track.getClips()).containsExactly(covered, onTop);
+        assertThat(covered.gainEnvelope().orElseThrow()).as("the covered clip's ride").isSameAs(afterTheErase.get());
+        assertThat(onTop.gainEnvelope().orElseThrow().breakpoints())
+                .extracting(ClipGainEnvelope.BreakpointDb::frameOffsetInClip)
+                .as("beat 0.125 of the top clip")
+                .containsExactly(3_000L);
+    }
+
     // ── Scissors tool (via mouse event dispatch) ─────────────────────────────
 
     @Test

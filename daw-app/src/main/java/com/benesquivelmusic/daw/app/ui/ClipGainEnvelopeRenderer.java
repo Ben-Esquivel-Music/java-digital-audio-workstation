@@ -1,5 +1,6 @@
 package com.benesquivelmusic.daw.app.ui;
 
+import com.benesquivelmusic.daw.core.audio.ClipSourceFrames;
 import com.benesquivelmusic.daw.sdk.audio.ClipGainEnvelope;
 import com.benesquivelmusic.daw.sdk.audio.CurveShape;
 
@@ -56,6 +57,35 @@ final class ClipGainEnvelopeRenderer {
     }
 
     /**
+     * The source frames of a clip's window whose points get a handle and can
+     * be hit, both ends included. The points outside it still shape the line.
+     *
+     * @param first the first frame of the window
+     * @param last  the last frame of the window
+     */
+    record FrameWindow(long first, long last) {
+
+        /**
+         * The window a clip reads from its own buffer.
+         *
+         * @param sourceOffsetBeats the clip's source offset in beats
+         * @param durationBeats     the clip's length in beats
+         * @param framesPerBeat     the frames per beat of the clip's envelope
+         * @return the window, empty ({@code first > last}) when it holds no frame
+         */
+        static FrameWindow of(double sourceOffsetBeats, double durationBeats, double framesPerBeat) {
+            ClipSourceFrames.FrameRange range = ClipSourceFrames.frameRange(
+                    sourceOffsetBeats, durationBeats, framesPerBeat);
+            return new FrameWindow(Math.max(0L, (long) Math.ceil(range.first())),
+                    (long) Math.floor(range.lastExclusive()));
+        }
+
+        boolean contains(long frame) {
+            return frame >= first && frame <= last;
+        }
+    }
+
+    /**
      * Draws the gain envelope polyline and breakpoint handles on top of
      * the clip's body.
      *
@@ -70,13 +100,16 @@ final class ClipGainEnvelopeRenderer {
      * @param samplesPerBeat      session sample rate / tempo conversion
      * @param clipStartBeat       the clip's start position in beats
      * @param sourceOffsetBeats   the clip's source offset in beats
+     * @param handles             the frames whose points get a handle, the same window
+     *                            {@link ClipGainEnvelopeHandler} lets a pointer hit
      */
     static void draw(GraphicsContext gc, ClipGainEnvelope envelope,
                      double clipX, double clipY,
                      double clipWidth, double clipHeight,
                      double pixelsPerBeat, double scrollXBeats,
                      double samplesPerBeat,
-                     double clipStartBeat, double sourceOffsetBeats) {
+                     double clipStartBeat, double sourceOffsetBeats,
+                     FrameWindow handles) {
         if (envelope == null || samplesPerBeat <= 0.0 || clipWidth <= 0.0) {
             return;
         }
@@ -135,13 +168,13 @@ final class ClipGainEnvelopeRenderer {
         }
 
         // Breakpoint handles.
-        for (var bp : bps) {
+        for (ClipGainEnvelope.BreakpointDb bp : bps) {
+            if (!handles.contains(bp.frameOffsetInClip())) {
+                continue;
+            }
             double px = frameToX(bp.frameOffsetInClip(), samplesPerBeat,
                     pixelsPerBeat, scrollXBeats, clipStartBeat, sourceOffsetBeats);
             double py = dbToY(bp.dbGain(), clipY, clipHeight);
-            if (px < clipX - BREAKPOINT_RADIUS || px > clipRightX + BREAKPOINT_RADIUS) {
-                continue;
-            }
             gc.setFill(BREAKPOINT_FILL);
             gc.fillOval(px - BREAKPOINT_RADIUS, py - BREAKPOINT_RADIUS,
                     BREAKPOINT_RADIUS * 2, BREAKPOINT_RADIUS * 2);
@@ -204,6 +237,22 @@ final class ClipGainEnvelopeRenderer {
         double normalized = 1.0 - (y - clipY - INSET) / usable;
         double db = MIN_DB + normalized * (MAX_DB - MIN_DB);
         return Math.clamp(db, MIN_DB, MAX_DB);
+    }
+
+    /**
+     * Converts a vertical pointer move within the clip rect to a dB change,
+     * unclamped: moving down lowers the level.
+     *
+     * @param yDelta     the pointer's move in pixels, positive downwards
+     * @param clipHeight the clip's height in pixels
+     * @return the dB change, {@code 0} when the clip is too short to show a range
+     */
+    static double yDeltaToDb(double yDelta, double clipHeight) {
+        double usable = clipHeight - 2 * INSET;
+        if (usable <= 0) {
+            return 0.0;
+        }
+        return -yDelta / usable * (MAX_DB - MIN_DB);
     }
 
     /**

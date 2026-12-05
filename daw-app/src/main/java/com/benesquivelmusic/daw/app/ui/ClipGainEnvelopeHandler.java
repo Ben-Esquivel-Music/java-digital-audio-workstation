@@ -1,7 +1,7 @@
 package com.benesquivelmusic.daw.app.ui;
 
+import com.benesquivelmusic.daw.app.ui.ClipGainEnvelopeRenderer.FrameWindow;
 import com.benesquivelmusic.daw.core.audio.AudioClip;
-import com.benesquivelmusic.daw.core.audio.ClipSourceFrames;
 import com.benesquivelmusic.daw.core.audio.SetClipGainEnvelopeAction;
 import com.benesquivelmusic.daw.core.track.Track;
 import com.benesquivelmusic.daw.core.undo.UndoManager;
@@ -35,8 +35,9 @@ import java.util.function.ToDoubleFunction;
  * leaves the clip's envelope as it was, with nothing unrecorded to save.</p>
  *
  * <p>Envelope frames are converted at the frames per beat the canvas draws
- * the line with. Only points inside the clip's visible window can be hit;
- * the others still shape the line.</p>
+ * the line with. A point can be hit only inside the clip's window, the frames
+ * the canvas draws handles for, and only at a pixel no clip drawn later on
+ * the track covers; the others still shape the line.</p>
  */
 final class ClipGainEnvelopeHandler {
 
@@ -74,13 +75,6 @@ final class ClipGainEnvelopeHandler {
     }
 
     private record PointHit(Track track, AudioClip clip, ClipGainEnvelope envelope, int index) {
-    }
-
-    /** The source frames of a clip's window whose points can be hit, both ends included. */
-    private record FrameWindow(long first, long last) {
-        boolean contains(long frame) {
-            return frame >= first && frame <= last;
-        }
     }
 
     private record ClipBody(double top, double height) {
@@ -260,8 +254,7 @@ final class ClipGainEnvelopeHandler {
 
         // Relative to the press, so grabbing a point off its centre does not jump it.
         ClipBody body = bodyOf(indexOfTrack(dragTrack));
-        double dbDelta = ClipGainEnvelopeRenderer.yToDb(y, body.top(), body.height())
-                - ClipGainEnvelopeRenderer.yToDb(dragPressY, body.top(), body.height());
+        double dbDelta = ClipGainEnvelopeRenderer.yDeltaToDb(y - dragPressY, body.height());
         double db = dbDelta == 0.0
                 ? grabbed.dbGain()
                 : Math.clamp(grabbed.dbGain() + dbDelta,
@@ -338,9 +331,12 @@ final class ClipGainEnvelopeHandler {
         double pixelsPerBeat = deps.pixelsPerBeat().getAsDouble();
         double scrollXBeats = deps.scrollXBeats().getAsDouble();
         Track track = deps.tracks().get().get(trackIndex);
+        double pointerBeat = x / pixelsPerBeat + scrollXBeats;
         PointHit closest = null;
         double closestDistanceSq = ClipGainEnvelopeRenderer.HIT_TOLERANCE * ClipGainEnvelopeRenderer.HIT_TOLERANCE;
-        for (AudioClip clip : track.getClips()) {
+        List<AudioClip> clips = track.getClips();
+        for (int c = 0; c < clips.size(); c++) {
+            AudioClip clip = clips.get(c);
             ClipGainEnvelope envelope = clip.gainEnvelope().orElse(null);
             double framesPerBeat = deps.envelopeFramesPerBeat().applyAsDouble(clip);
             if (envelope == null || framesPerBeat <= 0.0) {
@@ -353,11 +349,14 @@ final class ClipGainEnvelopeHandler {
                 if (!window.contains(point.frameOffsetInClip())) {
                     continue;
                 }
-                double dx = x - ClipGainEnvelopeRenderer.frameToX(point.frameOffsetInClip(), framesPerBeat,
+                double pointX = ClipGainEnvelopeRenderer.frameToX(point.frameOffsetInClip(), framesPerBeat,
                         pixelsPerBeat, scrollXBeats, clip.getStartBeat(), clip.getSourceOffsetBeats());
+                double dx = x - pointX;
                 double dy = y - ClipGainEnvelopeRenderer.dbToY(point.dbGain(), body.top(), body.height());
                 double distanceSq = dx * dx + dy * dy;
-                if (distanceSq <= closestDistanceSq) {
+                // Only the part of a handle not under a clip drawn later can be hit; on a tie the later
+                // clip wins (342-R103).
+                if (distanceSq <= closestDistanceSq && !coveredByALaterClip(clips, c, pointerBeat)) {
                     closestDistanceSq = distanceSq;
                     closest = new PointHit(track, clip, envelope, i);
                 }
@@ -374,19 +373,32 @@ final class ClipGainEnvelopeHandler {
     }
 
     private static FrameWindow windowOf(AudioClip clip, double framesPerBeat) {
-        ClipSourceFrames.FrameRange range = ClipSourceFrames.frameRange(
-                clip.getSourceOffsetBeats(), clip.getDurationBeats(), framesPerBeat);
-        return new FrameWindow(Math.max(0L, (long) Math.ceil(range.first())),
-                (long) Math.floor(range.lastExclusive()));
+        return FrameWindow.of(clip.getSourceOffsetBeats(), clip.getDurationBeats(), framesPerBeat);
     }
 
+    /** The clip drawn on top at {@code beat}: the canvas paints the track's clips in list order. */
     private static AudioClip clipAt(Track track, double beat) {
-        for (AudioClip clip : track.getClips()) {
-            if (beat >= clip.getStartBeat() && beat < clip.getEndBeat()) {
+        List<AudioClip> clips = track.getClips();
+        for (int i = clips.size() - 1; i >= 0; i--) {
+            AudioClip clip = clips.get(i);
+            if (holds(clip, beat)) {
                 return clip;
             }
         }
         return null;
+    }
+
+    private static boolean coveredByALaterClip(List<AudioClip> clips, int index, double beat) {
+        for (int i = index + 1; i < clips.size(); i++) {
+            if (holds(clips.get(i), beat)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean holds(AudioClip clip, double beat) {
+        return beat >= clip.getStartBeat() && beat < clip.getEndBeat();
     }
 
     private static boolean hasPointAt(ClipGainEnvelope envelope, long frame) {

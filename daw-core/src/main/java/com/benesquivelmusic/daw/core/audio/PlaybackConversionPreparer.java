@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadFactory;
@@ -44,6 +45,11 @@ import java.util.logging.Logger;
  * leaves a buffer stuck as pending or failed. The failed set holds its
  * buffers weakly: a failed source the session no longer holds leaves it once
  * collected, without a notification.</p>
+ *
+ * <p>A job planned under a generation that has since moved never converts:
+ * the waiting ones leave the queue when the preparer sees the move, and one
+ * that starts anyway skips its conversion. A conversion already running when
+ * the generation moves runs to its end, and the cache refuses its result.</p>
  *
  * <p>Every sweep and every job first lets the cache
  * {@linkplain SampleRateConversionCache#releaseCollected() release} the
@@ -100,8 +106,25 @@ public final class PlaybackConversionPreparer {
         }
     }
 
+    /** A job in the pool's queue, with the generation its sweep planned it under. */
+    private final class QueuedJob implements Runnable {
+        private final Job job;
+        private final long generation;
+
+        private QueuedJob(Job job, long generation) {
+            this.job = job;
+            this.generation = generation;
+        }
+
+        @Override
+        public void run() {
+            PlaybackConversionPreparer.this.run(job, generation);
+        }
+    }
+
     private final SampleRateConversionCache cache;
     private final Conversion conversion;
+    private final BlockingQueue<Runnable> waitingJobs;
     private final Executor jobs;
 
     private final Object lock = new Object();
@@ -126,18 +149,24 @@ public final class PlaybackConversionPreparer {
     }
 
     PlaybackConversionPreparer(SampleRateConversionCache cache, Conversion conversion) {
+        this(cache, conversion, new LinkedBlockingQueue<>());
+    }
+
+    /** Queues the jobs on {@code waitingJobs}; the seam a test fails the purge of waiting jobs through. */
+    PlaybackConversionPreparer(SampleRateConversionCache cache, Conversion conversion,
+                               BlockingQueue<Runnable> waitingJobs) {
         this.cache = Objects.requireNonNull(cache, "cache must not be null");
         this.conversion = Objects.requireNonNull(conversion, "conversion must not be null");
-        this.jobs = boundedVirtualThreads();
+        this.waitingJobs = Objects.requireNonNull(waitingJobs, "waitingJobs must not be null");
+        this.jobs = boundedVirtualThreads(waitingJobs);
         this.bookkeepingGeneration = cache.generation();
     }
 
     /** Runs jobs in the order they were queued, a few at a time; idle threads end after a second. */
-    private static Executor boundedVirtualThreads() {
+    private static Executor boundedVirtualThreads(BlockingQueue<Runnable> queue) {
         int bound = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 2));
         ThreadFactory threads = Thread.ofVirtual().name("daw-playback-conversion-", 0).factory();
-        ThreadPoolExecutor executor = new ThreadPoolExecutor(bound, bound, 1L, TimeUnit.SECONDS,
-                new LinkedBlockingQueue<>(), threads);
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(bound, bound, 1L, TimeUnit.SECONDS, queue, threads);
         executor.allowCoreThreadTimeOut(true);
         return executor;
     }
@@ -214,7 +243,7 @@ public final class PlaybackConversionPreparer {
         }
         for (Job job : queued) {
             try {
-                jobs.execute(() -> run(job, generation));
+                jobs.execute(new QueuedJob(job, generation));
             } catch (RuntimeException | Error refused) {
                 finish(job, generation, refused);
             }
@@ -266,8 +295,12 @@ public final class PlaybackConversionPreparer {
         try {
             // Inside the try: a release that runs out of memory must still reach finish, or the source stays pending.
             cache.releaseCollected();
-            float[][] converted = conversion.convert(job.audio(), job.nativeRateHz(), job.targetRateHz(), job.tier());
-            cache.store(job.audio(), job.nativeRateHz(), job.targetRateHz(), job.tier(), converted, generation);
+            // Planned under an older generation: the cache would refuse the result, so the audio is not converted.
+            if (generation == cache.generation()) {
+                float[][] converted = conversion.convert(job.audio(), job.nativeRateHz(), job.targetRateHz(),
+                        job.tier());
+                cache.store(job.audio(), job.nativeRateHz(), job.targetRateHz(), job.tier(), converted, generation);
+            }
         } catch (RuntimeException | Error conversionFailure) {
             failure = conversionFailure;
         }
@@ -312,7 +345,10 @@ public final class PlaybackConversionPreparer {
         return message == null || message.isBlank() ? failure.getClass().getSimpleName() : message;
     }
 
-    /** Clears both sets when the cache's generation has moved; returns whether a count changed. */
+    /**
+     * Clears both sets and drops the waiting jobs of an older generation when
+     * the cache's generation has moved; returns whether a count changed.
+     */
     private boolean followGenerationLocked() {
         long current = cache.generation();
         if (current == bookkeepingGeneration) {
@@ -322,6 +358,13 @@ public final class PlaybackConversionPreparer {
         boolean hadAny = !pending.isEmpty() || !failed.isEmpty();
         pending.clear();
         failed.clear();
+        // A dropped job gets no finish: the sets it would touch were cleared above.
+        try {
+            waitingJobs.removeIf(task -> task instanceof QueuedJob queued && queued.generation != current);
+        } catch (OutOfMemoryError purgeFailed) {
+            // The purge allocates; clearing the sets must not depend on it, and a stale task it
+            // could not remove is skipped by the generation check in run.
+        }
         return hadAny;
     }
 

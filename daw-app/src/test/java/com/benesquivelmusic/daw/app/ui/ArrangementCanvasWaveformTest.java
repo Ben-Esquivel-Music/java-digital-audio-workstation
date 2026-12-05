@@ -13,6 +13,7 @@ import javafx.scene.Scene;
 import javafx.scene.SnapshotParameters;
 import javafx.scene.image.PixelFormat;
 import javafx.scene.image.WritableImage;
+import javafx.scene.paint.Color;
 
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -183,6 +184,41 @@ class ArrangementCanvasWaveformTest {
 
         assertThat(Arrays.equals(paint(track(ridden), 48_000.0), paint(track(flat), 48_000.0)))
                 .as("the envelope line is drawn").isFalse();
+    }
+
+    @Test
+    void aGainPointTrimmedOutOfTheClipGetsNoHandleWhileOneInsideDoes() throws Exception {
+        // The clip at beat 1 (x 40 to 120) reads frames [24 000, 72 000]; 600 frames are a pixel.
+        long justOutside = FRAMES_PER_BEAT - 2 * 600;   // x 38: half its handle would lie on the clip
+        long farOutside = 0L;                           // x 0: no handle reaches the clip
+        long inside = 2L * FRAMES_PER_BEAT;             // x 80
+        int[] nearPointOutside = paint(track(trimmedRide(justOutside, inside)), 48_000.0);
+        int[] farPointOutside = paint(track(trimmedRide(farOutside, inside)), 48_000.0);
+
+        // Every point sits at 0 dB, so both draw the same line through the clip.
+        assertThat(nearPointOutside).as("the point outside the window draws no handle").isEqualTo(farPointOutside);
+        double clipTop = ClipOverlayRenderer.CLIP_INSET;
+        int handleRow = (int) ClipGainEnvelopeRenderer.dbToY(0.0, clipTop, 80.0 - 2 * clipTop);
+        int handleFill = toArgb(ClipGainEnvelopeRenderer.BREAKPOINT_FILL);
+        assertThat(nearPointOutside[handleRow * WIDTH + 80]).as("the handle of the point inside the window")
+                .isEqualTo(handleFill);
+    }
+
+    /** A two-beat clip at beat 1 that reads from beat 1 of its source, with two 0 dB points. */
+    private static AudioClip trimmedRide(long firstPointFrame, long secondPointFrame) {
+        AudioClip clip = clip("Ride", 1.0, 2.0, null);
+        clip.setSourceOffsetBeats(1.0);
+        clip.setGainEnvelope(new ClipGainEnvelope(List.of(
+                new ClipGainEnvelope.BreakpointDb(firstPointFrame, 0.0, CurveShape.LINEAR),
+                new ClipGainEnvelope.BreakpointDb(secondPointFrame, 0.0, CurveShape.LINEAR))));
+        return clip;
+    }
+
+    private static int toArgb(Color color) {
+        return (int) Math.round(color.getOpacity() * 255) << 24
+                | (int) Math.round(color.getRed() * 255) << 16
+                | (int) Math.round(color.getGreen() * 255) << 8
+                | (int) Math.round(color.getBlue() * 255);
     }
 
     private static int[] paint(Track track, double playbackRateHz) throws Exception {

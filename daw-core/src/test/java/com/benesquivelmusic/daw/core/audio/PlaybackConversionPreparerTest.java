@@ -13,10 +13,12 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -267,5 +269,119 @@ class PlaybackConversionPreparerTest {
                 .isNull();
         assertThat(cache.size()).isZero();
         assertThat(preparer.pendingSources()).as("no buffer is left pending").isZero();
+    }
+
+    @Test
+    void jobsStillWaitingWhenTheGenerationMovesNeverConvertAndTheNextSweepConvertsEverySource()
+            throws InterruptedException {
+        SampleRateConversionCache cache = new SampleRateConversionCache();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger oldStateConversions = new AtomicInteger();
+        Recorder oldState = new Recorder();
+        PlaybackConversionPreparer preparer = preparer(cache, (audio, nativeRateHz, targetRateHz, tier) -> {
+            if (targetRateHz == 48_000) {
+                oldStateConversions.incrementAndGet();
+            }
+            entered.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return new float[1][targetRateHz / 100];
+        }, oldState);
+        List<AudioClip> clips = List.of(clip("A", new float[1][441]), clip("B", new float[1][441]),
+                clip("C", new float[1][441]), clip("D", new float[1][441]), clip("E", new float[1][441]),
+                clip("F", new float[1][441]));
+        List<Track> tracks = List.of(track(clips.toArray(AudioClip[]::new)));
+
+        try {
+            preparer.prepare(tracks, 48_000, QualityTier.MEDIUM);
+            assertThat(entered.await(30, TimeUnit.SECONDS)).as("a conversion started").isTrue();
+            cache.invalidateAll();
+            assertThat(preparer.pendingSources()).isZero();
+        } finally {
+            release.countDown();
+        }
+        Recorder newState = new Recorder();
+        preparer.setListener(newState);
+        preparer.prepare(tracks, 96_000, QualityTier.MEDIUM);
+        // Set only now: an old job ending before this sweep queued would otherwise read zero pending.
+        newState.preparer.set(preparer);
+        newState.stateChanged();
+        newState.await();
+
+        assertThat(oldStateConversions.get()).as("the jobs still waiting never converted").isLessThan(clips.size());
+        for (AudioClip clip : clips) {
+            assertThat(cache.find(clip.getAudioData(), AT_44K, 48_000, QualityTier.MEDIUM)).isNull();
+            assertThat(cache.find(clip.getAudioData(), AT_44K, 96_000, QualityTier.MEDIUM)).isNotNull();
+        }
+        assertThat(preparer.pendingSources()).isZero();
+        assertThat(preparer.failedSources()).isZero();
+        assertThat(oldState.failures.get() + newState.failures.get()).as("no failure reported").isZero();
+    }
+
+    /** A pool queue whose removal of waiting jobs runs out of memory. */
+    private static final class QueueThatCannotPurge extends LinkedBlockingQueue<Runnable> {
+        @Override
+        public boolean removeIf(Predicate<? super Runnable> filter) {
+            throw new OutOfMemoryError();
+        }
+    }
+
+    @Test
+    void whenDroppingTheWaitingJobsRunsOutOfMemoryNoSourceStaysPendingAndTheNextSweepConvertsEverySource()
+            throws InterruptedException {
+        SampleRateConversionCache cache = new SampleRateConversionCache();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger oldStateConversions = new AtomicInteger();
+        Recorder oldState = new Recorder();
+        PlaybackConversionPreparer preparer = new PlaybackConversionPreparer(cache,
+                (audio, nativeRateHz, targetRateHz, tier) -> {
+                    if (targetRateHz == 48_000) {
+                        oldStateConversions.incrementAndGet();
+                        entered.countDown();
+                        try {
+                            release.await();
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    return new float[1][targetRateHz / 100];
+                }, new QueueThatCannotPurge());
+        oldState.preparer.set(preparer);
+        preparer.setListener(oldState);
+        List<AudioClip> clips = List.of(clip("A", new float[1][441]), clip("B", new float[1][441]),
+                clip("C", new float[1][441]), clip("D", new float[1][441]), clip("E", new float[1][441]),
+                clip("F", new float[1][441]));
+        List<Track> tracks = List.of(track(clips.toArray(AudioClip[]::new)));
+
+        try {
+            preparer.prepare(tracks, 48_000, QualityTier.MEDIUM);
+            assertThat(entered.await(30, TimeUnit.SECONDS)).as("a conversion started").isTrue();
+            cache.invalidateAll();
+            assertThat(preparer.pendingSources()).as("no old source is left counted").isZero();
+        } finally {
+            release.countDown();
+        }
+        Recorder newState = new Recorder();
+        preparer.setListener(newState);
+        preparer.prepare(tracks, 96_000, QualityTier.MEDIUM);
+        // Set only now: an old job ending before this sweep queued would otherwise read zero pending.
+        newState.preparer.set(preparer);
+        newState.stateChanged();
+        newState.await();
+
+        assertThat(oldStateConversions.get()).as("the stale jobs left queued never converted")
+                .isLessThan(clips.size());
+        for (AudioClip clip : clips) {
+            assertThat(cache.find(clip.getAudioData(), AT_44K, 48_000, QualityTier.MEDIUM)).isNull();
+            assertThat(cache.find(clip.getAudioData(), AT_44K, 96_000, QualityTier.MEDIUM)).isNotNull();
+        }
+        assertThat(preparer.pendingSources()).isZero();
+        assertThat(preparer.failedSources()).isZero();
+        assertThat(oldState.failures.get() + newState.failures.get()).as("no failure reported").isZero();
     }
 }

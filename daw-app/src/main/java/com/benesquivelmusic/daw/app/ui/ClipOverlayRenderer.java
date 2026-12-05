@@ -215,7 +215,9 @@ final class ClipOverlayRenderer {
                     ClipGainEnvelopeRenderer.draw(gc, env,
                             clipX, clipY, clipWidth, clipHeight,
                             pixelsPerBeat, scrollXBeats, envelopeFramesPerBeat,
-                            clip.getStartBeat(), clip.getSourceOffsetBeats()));
+                            clip.getStartBeat(), clip.getSourceOffsetBeats(),
+                            ClipGainEnvelopeRenderer.FrameWindow.of(clip.getSourceOffsetBeats(),
+                                    clip.getDurationBeats(), envelopeFramesPerBeat)));
         }
 
         drawFadeHandles(gc, clip, clipX, clipY, clipWidth, pixelsPerBeat);
