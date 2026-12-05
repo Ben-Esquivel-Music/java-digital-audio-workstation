@@ -1,40 +1,38 @@
 package com.benesquivelmusic.daw.app.ui;
 
 import com.benesquivelmusic.daw.app.ui.icons.DawIcon;
-import com.benesquivelmusic.daw.core.audioimport.AudioFileImporter;
-import com.benesquivelmusic.daw.core.audioimport.AudioImportResult;
+import com.benesquivelmusic.daw.app.ui.marshal.FxDispatcher;
+import com.benesquivelmusic.daw.app.ui.status.ProjectOperationProgress;
 import com.benesquivelmusic.daw.core.audioimport.SupportedAudioFormat;
 import com.benesquivelmusic.daw.core.project.DawProject;
 import com.benesquivelmusic.daw.core.track.Track;
-import com.benesquivelmusic.daw.core.track.TrackType;
 import com.benesquivelmusic.daw.core.undo.UndoManager;
-import com.benesquivelmusic.daw.core.undo.UndoableAction;
-import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
 
-import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.Executor;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
 /**
- * Handles audio file import via file chooser and arrangement canvas drag-and-drop.
+ * Handles audio file import via file chooser and, through
+ * {@link ArrangementFileDropTarget}, arrangement canvas drag-and-drop.
  *
  * <p>Extracted from {@code MainController} to separate audio import logic
- * from the main coordinator.</p>
+ * from the main coordinator. The decode runs on a background worker
+ * ({@link AudioImportQueue}); each file lands on the FX thread as it
+ * finishes.</p>
  */
 final class AudioImportController {
 
-    private static final Logger LOG = Logger.getLogger(AudioImportController.class.getName());
+    private static final int UNSUPPORTED_NAMES_SHOWN = 3;
 
     /**
      * Story 294 — direct functional deps replace the callback-up {@code Host}
@@ -49,8 +47,10 @@ final class AudioImportController {
      * {@code ProjectVM.tracks} binding does not cover.
      * {@code projectActionsAllowed} is the window's edit gate: while it says
      * no, an import is refused, silently — before the file chooser opens, and
-     * at {@link #importAudioFile}, which the chooser's result and a canvas
-     * drop both reach (PR #989 review 5711460812).
+     * when a batch is queued — and a file decoded while it closed does not
+     * land (PR #989 review 5711460812). {@code progress} shows a running
+     * import in the status strip; {@code dispatcher} carries each decoded file
+     * to the FX thread.
      */
     record Deps(
             Supplier<DawProject> project,
@@ -65,16 +65,51 @@ final class AudioImportController {
             Runnable markProjectDirty,
             BiConsumer<String, DawIcon> updateStatusBar,
             BiConsumer<NotificationLevel, String> showNotification,
-            BooleanSupplier projectActionsAllowed) {
+            BooleanSupplier projectActionsAllowed,
+            ProjectOperationProgress progress,
+            FxDispatcher dispatcher) {
         Deps {
             Objects.requireNonNull(projectActionsAllowed, "projectActionsAllowed must not be null");
+            Objects.requireNonNull(progress, "progress must not be null");
+            Objects.requireNonNull(dispatcher, "dispatcher must not be null");
+        }
+    }
+
+    /**
+     * Dropped or chosen files split by whether they are a supported audio
+     * format, each list in the given order.
+     *
+     * @param supported   the files an import decodes
+     * @param unsupported the files it does not
+     */
+    record AudioFileSelection(List<Path> supported, List<Path> unsupported) {
+        AudioFileSelection {
+            supported = List.copyOf(supported);
+            unsupported = List.copyOf(unsupported);
+        }
+
+        /** Splits {@code files} by {@link SupportedAudioFormat#isSupported(Path)}. */
+        static AudioFileSelection of(Collection<Path> files) {
+            List<Path> supported = new ArrayList<>();
+            List<Path> unsupported = new ArrayList<>();
+            for (Path file : files) {
+                (SupportedAudioFormat.isSupported(file) ? supported : unsupported).add(file);
+            }
+            return new AudioFileSelection(supported, unsupported);
         }
     }
 
     private final Deps deps;
+    private final AudioImportQueue queue;
 
     AudioImportController(Deps deps) {
         this.deps = deps;
+        this.queue = new AudioImportQueue(deps);
+    }
+
+    /** Test seam: the executor the imports decode on. */
+    void setDecodeWorker(Executor worker) {
+        queue.setWorker(worker);
     }
 
     void onImportAudioFile() {
@@ -98,16 +133,19 @@ final class AudioImportController {
         if (selectedFile == null) {
             return;
         }
-        // "Import at playhead": the committed transport position is the correct
-        // placement (a seek queued while rolling has not landed yet, so the
-        // committed read IS the playhead the user sees).
+        // "Import at playhead": the committed transport position when the chooser
+        // returns is the placement (a seek queued while rolling has not landed yet,
+        // so the committed read IS the playhead the user sees); it is not read again
+        // when the decoded file lands.
         importAudioFile(selectedFile.toPath(), null,
                 deps.project().get().getTransport().getPositionInBeats());
     }
 
     /**
-     * Imports {@code file} onto {@code targetTrack} (or a new audio track when
-     * {@code null}), placing the clip at {@code placementBeat}.
+     * Queues {@code file} for import onto {@code targetTrack} (or a new audio
+     * track when {@code null}), placing the clip at {@code placementBeat}.
+     * The file is decoded in the background and lands when it is decoded; a
+     * failure is notified then.
      *
      * <p>The placement beat is an explicit parameter — never round-tripped
      * through {@link com.benesquivelmusic.daw.core.transport.Transport}. Story
@@ -120,8 +158,7 @@ final class AudioImportController {
      * @param targetTrack   the track to place the clip on, or {@code null} to
      *                      create a new audio track
      * @param placementBeat the beat position where the clip should start
-     * @return {@code true} if the import succeeded, {@code false} if it failed
-     *         (the failure has already been notified to the user) or the
+     * @return {@code true} if the import was queued, {@code false} if the
      *         window's edit gate refused it, silently, changing nothing
      *         (PR #989 review 5711460812)
      */
@@ -129,145 +166,60 @@ final class AudioImportController {
         if (!deps.projectActionsAllowed().getAsBoolean()) {
             return false;
         }
-        DawProject project = deps.project().get();
-        AudioFileImporter importer = new AudioFileImporter(project);
-        boolean createdNewTrack = (targetTrack == null);
-
-        try {
-            AudioImportResult result = importer.importFile(file, placementBeat, targetTrack);
-
-            HBox trackItem = createdNewTrack
-                    ? deps.trackStripController().get().addTrackToUI(result.track()) : null;
-            if (createdNewTrack) {
-                deps.trackCreationController().get().setAudioTrackCounter(
-                        deps.trackCreationController().get().getAudioTrackCounter() + 1);
-            }
-
-            deps.undoManager().get().execute(new UndoableAction() {
-                private boolean initialExecute = true;
-                @Override public String description() { return "Import Audio File"; }
-                @Override public void execute() {
-                    if (initialExecute) {
-                        initialExecute = false;
-                        return;
-                    }
-                    if (createdNewTrack) {
-                        project.addTrack(result.track());
-                        if (trackItem != null) {
-                            deps.trackListPanel().get().getChildren().add(trackItem);
-                        }
-                        deps.trackCreationController().get().setAudioTrackCounter(
-                                deps.trackCreationController().get().getAudioTrackCounter() + 1);
-                    }
-                    result.track().addClip(result.clip());
-                    deps.mixerView().get().refresh();
-                }
-                @Override public void undo() {
-                    result.track().removeClip(result.clip());
-                    if (createdNewTrack) {
-                        project.removeTrack(result.track());
-                        if (trackItem != null) {
-                            deps.trackListPanel().get().getChildren().remove(trackItem);
-                        }
-                        deps.trackCreationController().get().setAudioTrackCounter(
-                                deps.trackCreationController().get().getAudioTrackCounter() - 1);
-                    }
-                    deps.mixerView().get().refresh();
-                }
-            });
-
-            deps.refreshArrangementCanvas().run();
-            deps.updateUndoRedoState().run();
-            deps.mixerView().get().refresh();
-            deps.markProjectDirty().run();
-
-            double durationSeconds = 0.0;
-            float[][] audioData = result.clip().getAudioData();
-            if (audioData != null && audioData.length > 0) {
-                int sampleRate = (int) project.getFormat().sampleRate();
-                durationSeconds = (double) audioData[0].length / sampleRate;
-            }
-            String fileName = file.getFileName().toString();
-            String formatName = SupportedAudioFormat.fromPath(file)
-                    .map(f -> f.name())
-                    .orElse("Audio");
-            String durationStr = String.format("%.1fs", durationSeconds);
-            String conversionNote = result.wasConverted() ? ", sample rate converted" : "";
-            deps.showNotification().accept(NotificationLevel.SUCCESS,
-                    "Imported: " + fileName + " (" + formatName + ", " + durationStr + conversionNote + ")");
-            deps.updateStatusBar().accept("Imported audio file: " + fileName, DawIcon.WAVEFORM);
-            LOG.fine(() -> "Imported audio file: " + file);
-            return true;
-        } catch (IOException e) {
-            LOG.log(Level.WARNING, "Failed to import audio file: " + file, e);
-            deps.showNotification().accept(NotificationLevel.ERROR, "Import failed: " + e.getMessage());
-            return false;
-        } catch (IllegalArgumentException e) {
-            LOG.log(Level.WARNING, "Unsupported audio file: " + file, e);
-            deps.showNotification().accept(NotificationLevel.ERROR, "Import failed: " + e.getMessage());
-            return false;
-        }
+        return queue.enqueue(List.of(file), targetTrack, placementBeat);
     }
 
-    void installArrangementCanvasDragDrop(ArrangementCanvas canvas) {
-        canvas.setOnDragOver(event -> {
-            if (event.getDragboard().hasFiles()) {
-                boolean hasAudio = event.getDragboard().getFiles().stream()
-                        .anyMatch(f -> SupportedAudioFormat.isSupported(f.toPath()));
-                if (hasAudio) {
-                    event.acceptTransferModes(javafx.scene.input.TransferMode.COPY);
-                }
-            } else if (event.getDragboard().hasString()) {
-                String path = event.getDragboard().getString();
-                if (SupportedAudioFormat.isSupported(Path.of(path))) {
-                    event.acceptTransferModes(javafx.scene.input.TransferMode.COPY);
-                }
+    /**
+     * Queues the supported files of {@code selection} as one batch, in their
+     * order: every clip starts at {@code placementBeat}; the first file goes on
+     * {@code laneTrack} when one is given and every other file on a new audio
+     * track of its own. When the selection also holds unsupported files, one
+     * warning names them.
+     *
+     * @param selection     the dropped files, split by support
+     * @param laneTrack     the AUDIO track under the drop, or {@code null}
+     * @param placementBeat the beat every clip starts at
+     * @return {@code true} if a batch was queued; {@code false} when the
+     *         selection holds no supported file or the edit gate refused
+     *         the drop, silently
+     */
+    boolean importAudioFiles(AudioFileSelection selection, Track laneTrack, double placementBeat) {
+        if (!deps.projectActionsAllowed().getAsBoolean()) {
+            return false;
+        }
+        if (selection.supported().isEmpty()) {
+            return false;
+        }
+        if (!selection.unsupported().isEmpty()) {
+            deps.showNotification().accept(NotificationLevel.WARNING, unsupportedText(selection.unsupported()));
+        }
+        return queue.enqueue(selection.supported(), laneTrack, placementBeat);
+    }
+
+    /**
+     * The project was replaced: every import queued in another project stops
+     * now, its strip line goes and one warning says how many files were not
+     * imported. FX thread.
+     */
+    void abandonImportsOfReplacedProject() {
+        queue.abandonBatchesOfReplacedProjects();
+    }
+
+    private static String unsupportedText(List<Path> unsupported) {
+        int count = unsupported.size();
+        StringBuilder text = new StringBuilder("Not imported: ")
+                .append(count == 1 ? "1 file is" : count + " files are")
+                .append(" not a supported audio format: ");
+        int shown = Math.min(count, UNSUPPORTED_NAMES_SHOWN);
+        for (int i = 0; i < shown; i++) {
+            if (i > 0) {
+                text.append(", ");
             }
-            event.consume();
-        });
-
-        canvas.setOnDragDropped(event -> {
-            boolean success = false;
-            List<Path> filesToImport = new ArrayList<>();
-
-            if (event.getDragboard().hasFiles()) {
-                for (java.io.File f : event.getDragboard().getFiles()) {
-                    if (SupportedAudioFormat.isSupported(f.toPath())) {
-                        filesToImport.add(f.toPath());
-                    }
-                }
-            } else if (event.getDragboard().hasString()) {
-                String pathStr = event.getDragboard().getString();
-                Path path = Path.of(pathStr);
-                if (SupportedAudioFormat.isSupported(path) && Files.isRegularFile(path)) {
-                    filesToImport.add(path);
-                }
-            }
-
-            if (!filesToImport.isEmpty()) {
-                DawProject project = deps.project().get();
-                int trackIndex = canvas.trackIndexAtY(event.getY());
-                Track targetTrack = null;
-                if (trackIndex >= 0 && trackIndex < project.getTracks().size()) {
-                    Track candidate = project.getTracks().get(trackIndex);
-                    if (candidate.getType() == TrackType.AUDIO) {
-                        targetTrack = candidate;
-                    }
-                }
-
-                double dropBeat = event.getX() / canvas.getPixelsPerBeat()
-                        + canvas.getScrollXBeats();
-                dropBeat = Math.max(0.0, dropBeat);
-
-                // The drop beat is passed straight through — the transport is
-                // never touched for a drag-drop placement (story 315: a seek
-                // while rolling is deferred, so a seek/read-back round-trip
-                // would place the clip at the stale playhead position).
-                success = importAudioFile(filesToImport.getFirst(), targetTrack, dropBeat);
-            }
-
-            event.setDropCompleted(success);
-            event.consume();
-        });
+            text.append(unsupported.get(i).getFileName());
+        }
+        if (count > shown) {
+            text.append(" and ").append(count - shown).append(" more");
+        }
+        return text.toString();
     }
 }

@@ -47,7 +47,8 @@ final class ArrangementCanvasFactory {
         double playbackRateHz();
     }
 
-    record Result(ArrangementCanvas canvas, TimelineRuler ruler, ClipInteractionController clipInteraction) {}
+    record Result(ArrangementCanvas canvas, TimelineRuler ruler, ClipInteractionController clipInteraction,
+                  ArrangementDragLayer dragLayer) {}
 
     private ArrangementCanvasFactory() {}
 
@@ -103,7 +104,10 @@ final class ArrangementCanvasFactory {
                         // Read live: the project is swapped on Open / New.
                         () -> host.project().markDirty()));
         clipInteraction.install();
+        // One drag layer per canvas: the clip drag and the file drop draw on it, never both at once.
+        ArrangementDragLayer dragLayer = new ArrangementDragLayer(canvas);
+        clipInteraction.setDragLayer(dragLayer);
 
-        return new Result(canvas, ruler, clipInteraction);
+        return new Result(canvas, ruler, clipInteraction, dragLayer);
     }
 }

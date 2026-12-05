@@ -1,6 +1,8 @@
 package com.benesquivelmusic.daw.app.ui;
 
+import com.benesquivelmusic.daw.app.ui.marshal.FxDispatcher;
 import com.benesquivelmusic.daw.app.ui.spatial.AtmosAbView;
+import com.benesquivelmusic.daw.app.ui.status.ProjectOperationProgress;
 import com.benesquivelmusic.daw.core.audio.AudioClip;
 import com.benesquivelmusic.daw.core.audio.AudioFormat;
 import com.benesquivelmusic.daw.core.audio.BackendStreamRung;
@@ -426,17 +428,23 @@ class ToolbarAndEditorEditsAreRefusedWhileProjectActionsAreNotAllowedTest {
         AudioImportController controller = new AudioImportController(new AudioImportController.Deps(
                 () -> project, () -> undo, () -> null, () -> null, () -> mixer, javafx.scene.layout.VBox::new,
                 () -> null, () -> { }, () -> { }, dirty::incrementAndGet, (message, icon) -> { },
-                (level, message) -> { }, allowed::get));
+                (level, message) -> { }, allowed::get,
+                new ProjectOperationProgress(new FxDispatcher()), new FxDispatcher()));
+        HeldImportWorker worker = HeldImportWorker.released();
+        controller.setDecodeWorker(worker);
         try {
             assertThat(onFx(() -> controller.importAudioFile(file, track, 0.0))).as("refused").isFalse();
+            worker.awaitLanded();
             assertThat(track.getClips()).as("no clip").isEmpty();
             assertThat(undo.undoSize()).as("no history entry").isZero();
             assertThat(dirty).as("not dirtied").hasValue(0);
 
             allowed.set(true);
             assertThat(onFx(() -> controller.importAudioFile(file, track, 0.0))).isTrue();
+            worker.awaitLanded();
             assertThat(track.getClips()).hasSize(1);
         } finally {
+            worker.close();
             runOnFx(mixer::dispose);
         }
     }

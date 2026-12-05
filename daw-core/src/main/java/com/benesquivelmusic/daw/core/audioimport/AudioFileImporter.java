@@ -31,8 +31,16 @@ import java.util.Objects;
  * project-open clip rehydrator also uses, so a clip reloaded from a saved
  * project holds the same samples its import produced (Persistence
  * Integrity book §4.3, §5.1).</p>
+ *
+ * <p>An import is two steps: {@link #decode(Path, int)} reads and converts
+ * the file and touches no project, so it may run on a background thread;
+ * {@link #place(DecodedAudioFile, double, Track)} creates the tracks and clips on
+ * the thread that owns the project. The {@code importFile} methods run both.</p>
  */
 public final class AudioFileImporter {
+
+    /** The reason a file whose source holds zero frames is refused. */
+    private static final String NO_AUDIO = "the file holds no audio";
 
     private final DawProject project;
 
@@ -93,61 +101,156 @@ public final class AudioFileImporter {
                                         ImportProgressListener listener) throws IOException {
         Objects.requireNonNull(file, "file must not be null");
         Objects.requireNonNull(listener, "listener must not be null");
-        if (startBeat < 0) {
-            throw new IllegalArgumentException("startBeat must not be negative: " + startBeat);
-        }
+        requireNonNegative(startBeat);
 
+        DecodedAudioFile decoded = decode(file, projectSampleRate(), listener);
+        AudioPlacement placement = place(decoded, startBeat, targetTrack);
+        listener.onProgress(file, 1.0);
+        return placement.firstResult();
+    }
+
+    /**
+     * Reads {@code file} and converts it to {@code targetSampleRate}, touching
+     * no project, track or clip — callable from any thread.
+     *
+     * <p>A plain file yields one clip named after the file. An ADM BWF file
+     * ({@code .wav} with an {@code axml} chunk) yields its bed clip and one
+     * clip per audio object, named as {@link AdmClipAudio#extract} names them.</p>
+     *
+     * @param file             the audio file
+     * @param targetSampleRate the rate to convert to, in Hz (the project rate
+     *                         read by the caller)
+     * @return the decoded audio
+     * @throws IOException              if the file cannot be read
+     * @throws IllegalArgumentException if the format is unsupported or the
+     *                                  file holds no audio to import
+     */
+    public static DecodedAudioFile decode(Path file, int targetSampleRate) throws IOException {
+        Objects.requireNonNull(file, "file must not be null");
+        return decode(file, targetSampleRate, ImportProgressListener.NONE);
+    }
+
+    /**
+     * Places {@code decoded} in this importer's project at {@code startBeat},
+     * on the caller's thread: a clip goes on {@code targetTrack} when the
+     * decode marks it {@link DecodedAudioFile.Clip#onTargetTrack() for the target
+     * track} and one is given, and on a new audio track appended to the
+     * project otherwise.
+     *
+     * <p>Each clip's length in beats comes from its frames, the rate it was
+     * decoded at and the tempo read now; its {@link SourceRateMetadata} states
+     * the decoded rate, so playback converts it when the project rate has
+     * changed since the decode.</p>
+     *
+     * @param decoded     the decoded audio
+     * @param startBeat   the beat every clip starts at
+     * @param targetTrack the track for the target-track clip, or {@code null}
+     * @return every track created and every clip added
+     */
+    public AudioPlacement place(DecodedAudioFile decoded, double startBeat, Track targetTrack) {
+        Objects.requireNonNull(decoded, "decoded must not be null");
+        requireNonNegative(startBeat);
+        double tempo = project.getTransport().getTempo();
+        String sourcePath = decoded.file().toString();
+        // Every clip is built before the first track is created, so a clip that cannot be built leaves the
+        // project as it was.
+        List<AudioClip> clips = new ArrayList<>(decoded.clips().size());
+        for (DecodedAudioFile.Clip decodedClip : decoded.clips()) {
+            float[][] audio = decodedClip.audio();
+            AudioClip clip = new AudioClip(decodedClip.name(), startBeat,
+                    framesToBeats(decodedClip.frames(), decoded.sampleRate(), tempo), sourcePath);
+            clip.setSourceRateMetadata(new SourceRateMetadata(decoded.sampleRate(), audio.length, audio[0].length));
+            clip.setAudioData(audio);
+            clips.add(clip);
+        }
+        List<Track> createdTracks = new ArrayList<>();
+        List<AudioPlacement.Placed> placed = new ArrayList<>();
+        for (int i = 0; i < clips.size(); i++) {
+            DecodedAudioFile.Clip decodedClip = decoded.clips().get(i);
+            Track track;
+            if (decodedClip.onTargetTrack() && targetTrack != null) {
+                track = targetTrack;
+            } else {
+                track = project.createAudioTrack(decodedClip.name());
+                createdTracks.add(track);
+            }
+            track.addClip(clips.get(i));
+            placed.add(new AudioPlacement.Placed(track, clips.get(i)));
+        }
+        return new AudioPlacement(decoded, createdTracks, placed);
+    }
+
+    private static DecodedAudioFile decode(Path file, int targetSampleRate, ImportProgressListener listener)
+            throws IOException {
+        if (targetSampleRate <= 0) {
+            throw new IllegalArgumentException("targetSampleRate must be positive: " + targetSampleRate);
+        }
         SupportedAudioFormat format = SupportedAudioFormat.fromPath(file)
                 .orElseThrow(() -> new IllegalArgumentException(
                         "Unsupported audio file format: " + file.getFileName()));
 
         // ADM BWF (.wav with axml chunk) is routed through the spatial importer
-        // so that bed channels and audio objects materialize as separate tracks
-        // with their own clips and per-object position/size/gain automation.
+        // so that bed channels and audio objects materialize as separate tracks.
         if (format == SupportedAudioFormat.WAV && AdmBwfImporter.isAdmBwf(file)) {
-            return importAdmBwf(file, startBeat, targetTrack, listener);
+            return decodeAdmBwf(file, targetSampleRate, listener);
         }
 
         listener.onProgress(file, 0.0);
-
-        // Read the audio file with the shared decode
         AudioReadResult readResult = ReferenceFileLoader.read(file, format);
-        listener.onProgress(file, 0.3);
-
-        // Convert to the project's sample rate (the shared helper returns the
-        // decoded array itself when the rates already match)
-        int fileSampleRate = readResult.sampleRate();
-        int projectSampleRate = (int) project.getFormat().sampleRate();
-        boolean wasConverted = fileSampleRate != projectSampleRate;
-        float[][] audioData = ReferenceFileLoader.convertSampleRate(
-                readResult.audioData(), fileSampleRate, projectSampleRate);
-        listener.onProgress(file, 0.8);
-
-        // Calculate clip duration in beats
-        int numFrames = audioData[0].length;
-        double durationSeconds = (double) numFrames / projectSampleRate;
-        double tempo = project.getTransport().getTempo();
-        double durationBeats = durationSeconds * (tempo / 60.0);
-
-        // Create or use the target track
-        Track track;
-        if (targetTrack != null) {
-            track = targetTrack;
-        } else {
-            String trackName = deriveTrackName(file);
-            track = project.createAudioTrack(trackName);
+        if (readResult.numFrames() == 0) {
+            throw new IllegalArgumentException(NO_AUDIO);
         }
+        listener.onProgress(file, 0.3);
+        // The shared helper returns the decoded array itself when the rates already match.
+        float[][] audioData = ReferenceFileLoader.convertSampleRate(
+                readResult.audioData(), readResult.sampleRate(), targetSampleRate);
+        listener.onProgress(file, 0.8);
+        return new DecodedAudioFile(file, format, readResult.sampleRate(), targetSampleRate,
+                List.of(new DecodedAudioFile.Clip(deriveClipName(file), audioData, true)));
+    }
 
-        // Create the audio clip
-        String clipName = deriveClipName(file);
-        AudioClip clip = new AudioClip(clipName, startBeat, durationBeats, file.toString());
-        clip.setSourceRateMetadata(new SourceRateMetadata(projectSampleRate, audioData.length, audioData[0].length));
-        clip.setAudioData(audioData);
-        track.addClip(clip);
+    private static DecodedAudioFile decodeAdmBwf(Path file, int targetSampleRate, ImportProgressListener listener)
+            throws IOException {
+        listener.onProgress(file, 0.0);
+        AdmImportResult adm = AdmBwfImporter.parse(file);
+        // Bed and objects share the file's one data chunk, so an empty one leaves the whole file empty.
+        if (holdsEmptyChannel(adm.bedAudio()) || holdsEmptyChannel(adm.objectAudio())) {
+            throw new IllegalArgumentException(NO_AUDIO);
+        }
+        listener.onProgress(file, 0.4);
+        // The bed clip and one clip per audio object, with their import names —
+        // the same extraction the project-open rehydrator uses.
+        List<AdmClipAudio> admClips = AdmClipAudio.extract(adm, targetSampleRate);
+        listener.onProgress(file, 0.6);
+        if (admClips.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "ADM BWF contains neither bed channels nor audio objects: " + file);
+        }
+        List<DecodedAudioFile.Clip> clips = new ArrayList<>(admClips.size());
+        for (AdmClipAudio admClip : admClips) {
+            // The bed may land on the caller's track; every object gets its own.
+            clips.add(new DecodedAudioFile.Clip(admClip.clipName(), admClip.audio(), admClip.bed()));
+        }
+        return new DecodedAudioFile(file, SupportedAudioFormat.WAV, adm.sampleRate(), targetSampleRate, clips);
+    }
 
-        listener.onProgress(file, 1.0);
+    private static boolean holdsEmptyChannel(List<float[]> channels) {
+        for (float[] channel : channels) {
+            if (channel.length == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
 
-        return new AudioImportResult(track, clip, file, wasConverted);
+    private int projectSampleRate() {
+        return (int) project.getFormat().sampleRate();
+    }
+
+    private static void requireNonNegative(double startBeat) {
+        if (startBeat < 0) {
+            throw new IllegalArgumentException("startBeat must not be negative: " + startBeat);
+        }
     }
 
     /**
@@ -238,7 +341,9 @@ public final class AudioFileImporter {
      * @throws IOException if the file cannot be read
      */
     public AudioImportResult importAdmBwf(Path file, double startBeat) throws IOException {
-        return importAdmBwf(file, startBeat, null, ImportProgressListener.NONE);
+        Objects.requireNonNull(file, "file must not be null");
+        DecodedAudioFile decoded = decodeAdmBwf(file, projectSampleRate(), ImportProgressListener.NONE);
+        return place(decoded, startBeat, null).firstResult();
     }
 
     /**
@@ -266,71 +371,21 @@ public final class AudioFileImporter {
         return AdmBwfImporter.parse(file);
     }
 
-    private AudioImportResult importAdmBwf(Path file, double startBeat, Track targetTrack,
-                                           ImportProgressListener listener) throws IOException {
-        listener.onProgress(file, 0.0);
-        AdmImportResult adm = AdmBwfImporter.parse(file);
-        listener.onProgress(file, 0.4);
-
-        int projectSampleRate = (int) project.getFormat().sampleRate();
-        boolean wasConverted = adm.sampleRate() != projectSampleRate;
-        double tempo = project.getTransport().getTempo();
-
-        // The bed clip (all bed channels, one multi-channel clip) and one clip
-        // per ADM audioObject, at the project rate and with their import
-        // names — the same extraction the project-open rehydrator uses.
-        List<AdmClipAudio> admClips = AdmClipAudio.extract(adm, projectSampleRate);
-        listener.onProgress(file, 0.6);
-
-        Track firstTrack = null;
-        AudioClip firstClip = null;
-        for (AdmClipAudio admClip : admClips) {
-            float[][] clipData = admClip.audio();
-            double clipBeats = framesToBeats(clipData[0].length, projectSampleRate, tempo);
-            String clipName = admClip.clipName();
-            // The bed may land on the caller's track; every object gets its own.
-            Track clipTrack = (admClip.bed() && targetTrack != null)
-                    ? targetTrack
-                    : project.createAudioTrack(clipName);
-            AudioClip clip = new AudioClip(clipName, startBeat, clipBeats, file.toString());
-            clip.setSourceRateMetadata(new SourceRateMetadata(projectSampleRate, clipData.length, clipData[0].length));
-            clip.setAudioData(clipData);
-            clipTrack.addClip(clip);
-            if (firstTrack == null) {
-                firstTrack = clipTrack;
-                firstClip = clip;
-            }
-        }
-        listener.onProgress(file, 1.0);
-
-        if (firstTrack == null) {
-            throw new IllegalArgumentException(
-                    "ADM BWF contains neither bed channels nor audio objects: " + file);
-        }
-        return new AudioImportResult(firstTrack, firstClip, file, wasConverted);
-    }
-
     private static double framesToBeats(int numFrames, int sampleRate, double tempo) {
         double durationSeconds = (double) numFrames / sampleRate;
         return durationSeconds * (tempo / 60.0);
     }
 
     /**
-     * Derives a track name from the file name (without extension).
+     * Derives the clip name — also the name of a track created for it — from
+     * the file name (without extension).
      */
-    private static String deriveTrackName(Path file) {
+    private static String deriveClipName(Path file) {
         String fileName = file.getFileName().toString();
         int dotIndex = fileName.lastIndexOf('.');
         if (dotIndex > 0) {
             return fileName.substring(0, dotIndex);
         }
         return fileName;
-    }
-
-    /**
-     * Derives a clip name from the file name (without extension).
-     */
-    private static String deriveClipName(Path file) {
-        return deriveTrackName(file);
     }
 }

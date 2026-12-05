@@ -1,5 +1,6 @@
 package com.benesquivelmusic.daw.core.audioimport;
 
+import com.benesquivelmusic.daw.core.audio.AudioClip;
 import com.benesquivelmusic.daw.core.audio.AudioFormat;
 import com.benesquivelmusic.daw.core.export.FlacExporter;
 import com.benesquivelmusic.daw.core.export.WavExporter;
@@ -266,6 +267,33 @@ class AudioFileImporterTest {
 
         assertThat(startedFiles).containsExactly(wav1, wav2);
         assertThat(completedFiles).containsExactly(wav1, wav2);
+    }
+
+    // ── Decode, then place ──────────────────────────────────────────────────
+
+    @Test
+    void decodeThenPlaceGivesTheProjectStateImportFileGives() throws IOException {
+        Path wavFile = createTestWav("hires.wav", 48000, 0.5);
+        DawProject imported = new DawProject("Imported", AudioFormat.CD_QUALITY);
+        AudioImportResult direct = new AudioFileImporter(imported).importFile(wavFile, 4.0);
+
+        DecodedAudioFile decoded = AudioFileImporter.decode(wavFile, 44100);
+        assertThat(project.getTracks()).as("the decode alone leaves the project untouched").isEmpty();
+        AudioPlacement placement = importer.place(decoded, 4.0, null);
+
+        assertThat(placement.createdTracks()).containsExactlyElementsOf(project.getTracks());
+        assertThat(project.getTracks()).hasSize(1);
+        Track placedTrack = project.getTracks().getFirst();
+        assertThat(placedTrack.getName()).isEqualTo(direct.track().getName());
+        assertThat(placedTrack.getClips()).hasSize(1);
+        AudioClip placedClip = placedTrack.getClips().getFirst();
+        assertThat(placedClip.getName()).isEqualTo(direct.clip().getName());
+        assertThat(placedClip.getStartBeat()).isEqualTo(direct.clip().getStartBeat());
+        assertThat(placedClip.getDurationBeats()).isEqualTo(direct.clip().getDurationBeats());
+        assertThat(placedClip.getSourceFilePath()).isEqualTo(direct.clip().getSourceFilePath());
+        assertThat(placedClip.getSourceRateMetadata()).isEqualTo(direct.clip().getSourceRateMetadata());
+        assertThat(placedClip.getAudioData()).isDeepEqualTo(direct.clip().getAudioData());
+        assertThat(placement.firstResult().wasConverted()).isEqualTo(direct.wasConverted()).isTrue();
     }
 
     // ── Validation tests ────────────────────────────────────────────────────

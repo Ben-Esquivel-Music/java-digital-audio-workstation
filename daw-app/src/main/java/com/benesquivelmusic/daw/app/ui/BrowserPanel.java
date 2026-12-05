@@ -284,6 +284,7 @@ public final class BrowserPanel extends VBox implements Dockable {
                     ClipboardContent content = new ClipboardContent();
                     content.putString(filePath);
                     db.setContent(content);
+                    ListDragGhost.attach(db, ListDragGhost.rowUnder(event), event);
                     notifyAdvisorBeginSampleDrag(selected.getValue(), event.getScreenX(), event.getScreenY());
                 }
             }
@@ -308,6 +309,7 @@ public final class BrowserPanel extends VBox implements Dockable {
                 ClipboardContent content = new ClipboardContent();
                 content.putString(selected);
                 db.setContent(content);
+                ListDragGhost.attach(db, ListDragGhost.rowUnder(event), event);
                 notifyAdvisorBeginSampleDrag(selected, event.getScreenX(), event.getScreenY());
             }
             event.consume();

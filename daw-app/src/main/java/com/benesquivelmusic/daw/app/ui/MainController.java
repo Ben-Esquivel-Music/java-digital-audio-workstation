@@ -3785,6 +3785,7 @@ public final class MainController {
             // app-fix-2 review S2).
             selectionModel.clearClipSelection();
             selectionModel.clearSelection();
+            if (audioImportController != null) audioImportController.abandonImportsOfReplacedProject();
         }
         if (pluginViewController != null) pluginViewController.reconcileGraph();
         if (inspectorDrawer != null) inspectorDrawer.refreshInserts();
@@ -4024,7 +4025,9 @@ public final class MainController {
                 () -> project.markDirty(),
                 this::status,
                 (level, message) -> notificationBar.show(level, message),
-                this::projectActionsAllowed));
+                this::projectActionsAllowed,
+                projectOperationProgress,
+                dispatcher()));
     }
 
     /**
@@ -4684,7 +4687,12 @@ public final class MainController {
         bindArrangementViewport();
         trackStripController.setArrangementCanvas(arrangementCanvas);
         animationController.setPlayheadUpdateCallback(this::tickArrangementOverlays);
-        audioImportController.installArrangementCanvasDragDrop(arrangementCanvas);
+        new ArrangementFileDropTarget(arrangementCanvas, result.dragLayer(),
+                animationController != null ? animationController.dragVisualAdvisor() : null,
+                () -> project.getTracks(),
+                () -> new DragSnap(viewNavigationController.isSnapEnabled(), viewNavigationController.getGridResolution(),
+                        project.getTransport().getTimeSignatureNumerator()),
+                audioImportController::importAudioFiles).install();
     }
 
     private void createMenuBar() {

@@ -3,6 +3,7 @@ package com.benesquivelmusic.daw.app.ui;
 import com.benesquivelmusic.daw.app.diagnostics.DeclaredSubject;
 import com.benesquivelmusic.daw.app.ui.drag.DragSourceKind;
 import com.benesquivelmusic.daw.app.ui.drag.DragVisualAdvisor;
+import com.benesquivelmusic.daw.app.ui.drag.DropTargetKind;
 import com.benesquivelmusic.daw.app.ui.icons.DawIcon;
 import com.benesquivelmusic.daw.app.ui.icons.IconNode;
 import com.benesquivelmusic.daw.app.ui.marshal.FxDispatcher;
@@ -543,20 +544,20 @@ public final class InsertEffectRack extends VBox {
             ClipboardContent content = new ClipboardContent();
             content.put(SLOT_INDEX_FORMAT, slotIndex);
             db.setContent(content);
+            ListDragGhost.attach(db, row, event);
             notifyAdvisorBeginPluginDrag(
                     nameLabel.getText(), event.getScreenX(), event.getScreenY());
             event.consume();
         });
         row.setOnDragOver(event -> {
-            if (event.getGestureSource() != row
+            boolean accepts = event.getGestureSource() != row
                     && event.getDragboard().hasContent(SLOT_INDEX_FORMAT)
                     && event.getGestureSource() instanceof javafx.scene.Node sourceNode
-                    && sourceNode.getParent() == InsertEffectRack.this) {
+                    && sourceNode.getParent() == InsertEffectRack.this;
+            if (accepts) {
                 event.acceptTransferModes(TransferMode.MOVE);
-                if (!row.getStyleClass().contains("drop-target-active")) {
-                    row.getStyleClass().add("drop-target-active");
-                }
             }
+            showReorderTarget(row, accepts);
             event.consume();
         });
         row.setOnDragExited(event -> {
@@ -579,6 +580,24 @@ public final class InsertEffectRack extends VBox {
             event.consume();
         });
         row.setOnDragDone(this::notifyAdvisorEndDrag);
+    }
+
+    /**
+     * A reorder drag over {@code row}: the row is highlighted as the place
+     * the dragged insert takes when the advisor says so (when no plug-in
+     * drag is on the advisor, when the row {@code accepts} the drag).
+     */
+    void showReorderTarget(Node row, boolean accepts) {
+        boolean highlighted = accepts;
+        if (dragVisualAdvisor != null && dragVisualAdvisor.state() == DragVisualAdvisor.State.DRAGGING) {
+            highlighted = dragVisualAdvisor.update(accepts ? DropTargetKind.INSERT_SLOT : DropTargetKind.NONE,
+                    0, "", Set.of()).highlight().valid();
+        }
+        if (!highlighted) {
+            row.getStyleClass().remove("drop-target-active");
+        } else if (!row.getStyleClass().contains("drop-target-active")) {
+            row.getStyleClass().add("drop-target-active");
+        }
     }
 
     // ── Effect picker ───────────────────────────────────────────────────────

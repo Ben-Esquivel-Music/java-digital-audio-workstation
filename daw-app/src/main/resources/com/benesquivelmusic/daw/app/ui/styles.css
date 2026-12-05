@@ -1444,11 +1444,14 @@
 .dock-grip:hover .dawg-icon {
     -fx-icon-color: -text-hi;
 }
-/* §7.3: an active drop target is a BACKGROUND SWAP to -accent-soft, never
- * a border. Instantaneous (no fade) per the Reduce-Motion default
- * (story 279). */
-.dock-drop-target-active {
+/* §7.3: an active dock drop zone is tinted -accent-soft. The tint is an
+ * overlay laid above the zone's opaque content (DockDropZones), so it
+ * carries an -accent edge to read over any content and theme.
+ * Instantaneous (no fade) per the Reduce-Motion default (story 279). */
+.dock-drop-zone-overlay {
     -fx-background-color: -accent-soft;
+    -fx-border-color: -accent;
+    -fx-border-width: 2;
 }
 
 .viz-tile {
@@ -2549,6 +2552,43 @@
  */
 .drag-no-drop {
     -fx-cursor: disappear;
+}
+
+/* Story 343 — the arrangement's drag layer (ArrangementDragLayer). The
+ * ghost is the dragged clip's outline: accent-soft fill, accent edge, the
+ * clip name (ruling B5); the layer also sets the advisor's ghost opacity.
+ * The chip is a file drop's ghost. The lane under a valid drop takes the
+ * drop-target tint; the snap line is the accent with its grid label. */
+.arrangement-drag-ghost,
+.arrangement-drag-chip {
+    -fx-background-color: -accent-soft;
+    -fx-border-color: -accent;
+    -fx-border-width: 1;
+    -fx-text-fill: -text-hi;
+    -fx-padding: 0 8 0 8;
+}
+
+.arrangement-drag-chip {
+    -fx-background-color: -surface-2;
+    -fx-background-radius: 4;
+    -fx-border-radius: 4;
+}
+
+.arrangement-drag-lane {
+    -fx-background-color: -drop-target-bg;
+    -fx-border-color: -focus-ring;
+    -fx-border-width: 1;
+}
+
+.arrangement-drag-snap-line {
+    -fx-background-color: -accent;
+}
+
+.arrangement-drag-snap-label {
+    -fx-background-color: -accent;
+    -fx-text-fill: -text-on-accent;
+    -fx-padding: 2 4 2 4;
+    -fx-background-radius: 4;
 }
 
 /* ── Inspector Drawer ── */
